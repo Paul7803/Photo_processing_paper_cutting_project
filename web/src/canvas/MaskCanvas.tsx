@@ -43,6 +43,10 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
   const viewRef = useRef({ scale: 1, ox: 0, oy: 0 })
   const dragRef = useRef<{ mode: 'pan' | 'tool'; x: number; y: number } | null>(null)
   const fittedLayerRef = useRef<string | null>(null)
+  const toolRef = useRef(tool)
+  const toolParamsRef = useRef(toolParams)
+  toolRef.current = tool
+  toolParamsRef.current = toolParams
 
   const active = layers.find((l) => l.layerId === activeLayerId) ?? layers[0] ?? null
   const color = active?.paperColor ?? DEFAULT_PAPER_COLOR
@@ -88,8 +92,14 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     ctx.strokeStyle = 'rgba(0,0,0,0.3)'
     ctx.lineWidth = 1 / v.scale
     ctx.strokeRect(0, 0, buf.width, buf.height)
+    toolRef.current?.renderOverlay?.(ctx, buf.width, buf.height, toolParamsRef.current, v.scale)
     ctx.restore()
   }, [color])
+
+  // 切换工具或调整参数时刷新辅助参考线（如折痕扇区预览）
+  useEffect(() => {
+    draw()
+  }, [tool, toolParams, draw])
 
   const fitView = useCallback(() => {
     const canvas = canvasRef.current

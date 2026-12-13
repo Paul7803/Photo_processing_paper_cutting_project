@@ -2,11 +2,25 @@
  * 工作台工具注册表。
  *
  * 新增工具 = 在 TOOLS 里追加一个对象，界面会自动出现按钮与参数面板。
- *
- * 当前状态：除 view.pan（视图平移，属画布基础设施）外，
- * 所有会改变作品内容的工具都是**占位实现**——事件已接通、参数已暴露、
- * 操作会记入日志，但真正的算法留给负责人实现。
+ * 所有底层掩码算法已实现于 ./maskOps.ts。
  */
+
+import {
+  drawCapsule,
+  drawDisc,
+  drawPolyline,
+  fillPolygon,
+  foldToSector,
+  normalizeFoldN,
+  punchHole,
+  rotateMask,
+  stampPattern,
+  translateMask,
+  unfoldFromSector,
+  type MaskPoint,
+  type PunchShape,
+  type StampPattern,
+} from './maskOps'
 
 export interface ToolParam {
   key: string
@@ -51,6 +65,14 @@ export interface Tool {
   onPointerUp?: (ctx: ToolContext) => void
   /** 一次性动作（旋转/平移/展开等），由参数面板的"应用"按钮触发。 */
   onApply?: (ctx: ToolContext) => void
+  /** 可选：在掩码坐标系上绘制实时交互预览（折痕参考线、裁剪路径、连接桥预览等）。 */
+  renderOverlay?: (
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    params: Record<string, unknown>,
+    viewScale: number,
+  ) => void
 }
 
 export const TOOL_GROUPS: { id: ToolGroup; label: string }[] = [
@@ -67,13 +89,62 @@ const FOLD_OPTIONS = [
   { label: '16 折', value: '16' },
 ]
 
-/** 占位工具的统一行为：手势结束或点击"应用"时，只写一条日志。 */
-function stubHandlers(label: string) {
-  return {
-    onPointerUp: (ctx: ToolContext) =>
-      ctx.log(`[待实现] ${label}`, { ...ctx.params, point: ctx.point }),
-    onApply: (ctx: ToolContext) => ctx.log(`[待实现] ${label}`, ctx.params),
+// 交互中的临时手势状态（仅用于单次拖拽过程）
+let lastBrushPoint: MaskPoint | null = null
+let scissorsPath: MaskPoint[] = []
+let bridgeDrag: { start: MaskPoint; end: MaskPoint } | null = null
+
+function numParam(params: Record<string, unknown>, key: string, fallback: number): number {
+  const v = Number(params[key])
+  return Number.isFinite(v) ? v : fallback
+}
+
+function strParam(params: Record<string, unknown>, key: string, fallback: string): string {
+  const v = params[key]
+  return typeof v === 'string' && v.length > 0 ? v : fallback
+}
+
+/** 在画布上绘制 n 折对称参考线与主扇区高亮边界。 */
+function drawFoldGuides(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  params: Record<string, unknown>,
+  viewScale: number,
+): void {
+  const n = normalizeFoldN(numParam(params, 'n', 8))
+  const cx = width / 2
+  const cy = height / 2
+  const r = Math.hypot(cx, cy)
+  const sectorAngle = (2 * Math.PI) / n
+  const startAngle = -Math.PI / 2
+
+  ctx.save()
+  // 所有折痕虚线
+  ctx.strokeStyle = 'rgba(200, 16, 46, 0.35)'
+  ctx.lineWidth = 1 / viewScale
+  ctx.setLineDash([6 / viewScale, 4 / viewScale])
+  for (let k = 0; k < n; k++) {
+    const a = startAngle + k * sectorAngle
+    ctx.beginPath()
+    ctx.moveTo(cx, cy)
+    ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r)
+    ctx.stroke()
   }
+
+  // 主扇区高亮填充与实线边界
+  ctx.setLineDash([])
+  ctx.fillStyle = 'rgba(200, 16, 46, 0.08)'
+  ctx.beginPath()
+  ctx.moveTo(cx, cy)
+  ctx.arc(cx, cy, Math.min(cx, cy) * 0.96, startAngle, startAngle + sectorAngle)
+  ctx.closePath()
+  ctx.fill()
+
+  ctx.strokeStyle = 'rgba(200, 16, 46, 0.85)'
+  ctx.lineWidth = 1.75 / viewScale
+  ctx.stroke()
+  ctx.restore()
 }
 
 export const TOOLS: Tool[] = [
@@ -82,28 +153,37 @@ export const TOOLS: Tool[] = [
     label: '折叠',
     group: 'fold',
     hint: '把当前画布按 n 折收拢成一个扇区，之后只在扇区内裁剪',
-    stubbed: true,
-    todo: '确定折叠轴与扇区范围；折叠后只保留扇区掩码，展开时再合并',
+    stubbed: false,
     params: [{ key: 'n', label: '折叠数', type: 'select', options: FOLD_OPTIONS, defaultValue: '8' }],
-    ...stubHandlers('折叠'),
+    onApply: (ctx) => {
+      const n = normalizeFoldN(numParam(ctx.params, 'n', 8))
+      foldToSector(ctx.mask, ctx.width, ctx.height, n)
+      ctx.commit()
+      ctx.log(`折叠为 ${n} 折扇区`, { n })
+    },
+    renderOverlay: drawFoldGuides,
   },
   {
     id: 'fold.unfold',
     label: '展开',
     group: 'fold',
     hint: '按 D_n 群把扇区旋转 + 镜像展开成完整团花',
-    stubbed: true,
-    todo: 'D_n 群矩阵变换实时复制拼接；展开后合并成整图并做一次孤岛检查',
+    stubbed: false,
     params: [{ key: 'n', label: '折叠数', type: 'select', options: FOLD_OPTIONS, defaultValue: '8' }],
-    ...stubHandlers('展开'),
+    onApply: (ctx) => {
+      const n = normalizeFoldN(numParam(ctx.params, 'n', 8))
+      unfoldFromSector(ctx.mask, ctx.width, ctx.height, n)
+      ctx.commit()
+      ctx.log(`展开为 ${n} 折团花`, { n })
+    },
+    renderOverlay: drawFoldGuides,
   },
   {
     id: 'cut.scissors',
     label: '裁剪',
     group: 'cut',
-    hint: '沿手绘路径剪开，路径一侧的纸被剪掉',
-    stubbed: true,
-    todo: '闭合路径 → 判断内外 → 掩码置 0；注意保持主体连通',
+    hint: '沿手绘路径剪开，闭合路径内部被剪掉，开放路径剪出细缝',
+    stubbed: false,
     params: [
       {
         key: 'closed',
@@ -116,15 +196,61 @@ export const TOOLS: Tool[] = [
         defaultValue: 'true',
       },
     ],
-    ...stubHandlers('裁剪'),
+    onPointerDown: (ctx) => {
+      scissorsPath = ctx.point ? [{ ...ctx.point }] : []
+      ctx.redraw()
+    },
+    onPointerMove: (ctx) => {
+      if (!ctx.point || scissorsPath.length === 0) return
+      const prev = scissorsPath[scissorsPath.length - 1]
+      if (Math.hypot(ctx.point.x - prev.x, ctx.point.y - prev.y) >= 2) {
+        scissorsPath.push({ ...ctx.point })
+      }
+    },
+    onPointerUp: (ctx) => {
+      if (ctx.point && scissorsPath.length > 0) {
+        scissorsPath.push({ ...ctx.point })
+      }
+      const path = scissorsPath
+      scissorsPath = []
+      if (path.length === 0) return
+
+      const closed = strParam(ctx.params, 'closed', 'true') === 'true'
+      if (closed && path.length >= 3) {
+        fillPolygon(ctx.mask, ctx.width, ctx.height, path, 0)
+      } else {
+        drawPolyline(ctx.mask, ctx.width, ctx.height, path, 2, 0)
+      }
+      ctx.commit()
+      ctx.log(closed ? '闭合路径裁剪' : '开放路径裁剪', { closed, points: path.length })
+    },
+    renderOverlay: (ctx, _w, _h, params, viewScale) => {
+      if (scissorsPath.length < 2) return
+      const closed = strParam(params, 'closed', 'true') === 'true'
+      ctx.save()
+      ctx.beginPath()
+      ctx.moveTo(scissorsPath[0].x, scissorsPath[0].y)
+      for (let i = 1; i < scissorsPath.length; i++) {
+        ctx.lineTo(scissorsPath[i].x, scissorsPath[i].y)
+      }
+      if (closed) {
+        ctx.closePath()
+        ctx.fillStyle = 'rgba(20, 17, 15, 0.22)'
+        ctx.fill()
+      }
+      ctx.strokeStyle = '#14110f'
+      ctx.lineWidth = 2 / viewScale
+      ctx.setLineDash([6 / viewScale, 4 / viewScale])
+      ctx.stroke()
+      ctx.restore()
+    },
   },
   {
     id: 'cut.punch',
     label: '挖洞',
     group: 'cut',
     hint: '在纸面上打一个形状孔（圆 / 方 / 水滴 / 月牙）',
-    stubbed: true,
-    todo: '按形状模板在掩码上置 0；孔径不得小于最小镂空尺寸',
+    stubbed: false,
     params: [
       {
         key: 'shape',
@@ -140,45 +266,171 @@ export const TOOLS: Tool[] = [
       },
       { key: 'size', label: '尺寸(px)', type: 'number', min: 4, max: 120, step: 1, defaultValue: 24 },
     ],
-    ...stubHandlers('挖洞'),
+    onPointerDown: (ctx) => {
+      if (!ctx.point) return
+      const shape = strParam(ctx.params, 'shape', 'circle') as PunchShape
+      const size = Math.max(4, numParam(ctx.params, 'size', 24))
+      punchHole(ctx.mask, ctx.width, ctx.height, ctx.point.x, ctx.point.y, shape, size)
+      ctx.redraw()
+      ctx.commit()
+      ctx.log(`挖洞（${shape}）`, { shape, size, x: Math.round(ctx.point.x), y: Math.round(ctx.point.y) })
+    },
   },
   {
     id: 'cut.brush',
     label: '补纸',
     group: 'cut',
     hint: '画笔把镂空补回纸面',
-    stubbed: true,
-    todo: '笔刷半径内掩码置 255；笔刷半径不得小于最小线宽',
+    stubbed: false,
     params: [{ key: 'radius', label: '半径(px)', type: 'number', min: 1, max: 60, step: 1, defaultValue: 8 }],
-    ...stubHandlers('补纸'),
+    onPointerDown: (ctx) => {
+      if (!ctx.point) return
+      const radius = Math.max(1, numParam(ctx.params, 'radius', 8))
+      lastBrushPoint = { ...ctx.point }
+      drawDisc(ctx.mask, ctx.width, ctx.height, ctx.point.x, ctx.point.y, radius, 255)
+      ctx.redraw()
+    },
+    onPointerMove: (ctx) => {
+      if (!ctx.point || !lastBrushPoint) return
+      const radius = Math.max(1, numParam(ctx.params, 'radius', 8))
+      drawCapsule(
+        ctx.mask,
+        ctx.width,
+        ctx.height,
+        lastBrushPoint.x,
+        lastBrushPoint.y,
+        ctx.point.x,
+        ctx.point.y,
+        radius,
+        255,
+      )
+      lastBrushPoint = { ...ctx.point }
+    },
+    onPointerUp: (ctx) => {
+      if (!lastBrushPoint) return
+      const radius = Math.max(1, numParam(ctx.params, 'radius', 8))
+      if (ctx.point) {
+        drawCapsule(
+          ctx.mask,
+          ctx.width,
+          ctx.height,
+          lastBrushPoint.x,
+          lastBrushPoint.y,
+          ctx.point.x,
+          ctx.point.y,
+          radius,
+          255,
+        )
+      }
+      lastBrushPoint = null
+      ctx.commit()
+      ctx.log('补纸画笔', { radius })
+    },
   },
   {
     id: 'cut.erase',
     label: '擦除',
     group: 'cut',
     hint: '橡皮把纸面擦成镂空',
-    stubbed: true,
-    todo: '笔刷半径内掩码置 0；擦除后需重新做连通性检查',
+    stubbed: false,
     params: [{ key: 'radius', label: '半径(px)', type: 'number', min: 1, max: 60, step: 1, defaultValue: 8 }],
-    ...stubHandlers('擦除'),
+    onPointerDown: (ctx) => {
+      if (!ctx.point) return
+      const radius = Math.max(1, numParam(ctx.params, 'radius', 8))
+      lastBrushPoint = { ...ctx.point }
+      drawDisc(ctx.mask, ctx.width, ctx.height, ctx.point.x, ctx.point.y, radius, 0)
+      ctx.redraw()
+    },
+    onPointerMove: (ctx) => {
+      if (!ctx.point || !lastBrushPoint) return
+      const radius = Math.max(1, numParam(ctx.params, 'radius', 8))
+      drawCapsule(
+        ctx.mask,
+        ctx.width,
+        ctx.height,
+        lastBrushPoint.x,
+        lastBrushPoint.y,
+        ctx.point.x,
+        ctx.point.y,
+        radius,
+        0,
+      )
+      lastBrushPoint = { ...ctx.point }
+    },
+    onPointerUp: (ctx) => {
+      if (!lastBrushPoint) return
+      const radius = Math.max(1, numParam(ctx.params, 'radius', 8))
+      if (ctx.point) {
+        drawCapsule(
+          ctx.mask,
+          ctx.width,
+          ctx.height,
+          lastBrushPoint.x,
+          lastBrushPoint.y,
+          ctx.point.x,
+          ctx.point.y,
+          radius,
+          0,
+        )
+      }
+      lastBrushPoint = null
+      ctx.commit()
+      ctx.log('擦除镂空', { radius })
+    },
   },
   {
     id: 'cut.bridge',
     label: '连接线',
     group: 'cut',
     hint: '在两处纸面之间手动拉一根连接桥',
-    stubbed: true,
-    todo: '两点之间画线并加粗到最小线宽；与自动补桥共用同一套桥数据结构',
+    stubbed: false,
     params: [{ key: 'width', label: '线宽(px)', type: 'number', min: 2, max: 40, step: 1, defaultValue: 8 }],
-    ...stubHandlers('连接线'),
+    onPointerDown: (ctx) => {
+      if (!ctx.point) return
+      bridgeDrag = { start: { ...ctx.point }, end: { ...ctx.point } }
+      ctx.redraw()
+    },
+    onPointerMove: (ctx) => {
+      if (!ctx.point || !bridgeDrag) return
+      bridgeDrag.end = { ...ctx.point }
+    },
+    onPointerUp: (ctx) => {
+      if (!bridgeDrag) return
+      const end = ctx.point ?? bridgeDrag.end
+      const start = bridgeDrag.start
+      bridgeDrag = null
+
+      const width = Math.max(2, numParam(ctx.params, 'width', 8))
+      drawCapsule(ctx.mask, ctx.width, ctx.height, start.x, start.y, end.x, end.y, width / 2, 255)
+      ctx.commit()
+      ctx.log('手动连接桥', {
+        x1: Math.round(start.x),
+        y1: Math.round(start.y),
+        x2: Math.round(end.x),
+        y2: Math.round(end.y),
+        width,
+      })
+    },
+    renderOverlay: (ctx, _w, _h, params) => {
+      if (!bridgeDrag) return
+      const width = Math.max(2, numParam(params, 'width', 8))
+      ctx.save()
+      ctx.strokeStyle = 'rgba(200, 16, 46, 0.7)'
+      ctx.lineWidth = width
+      ctx.lineCap = 'round'
+      ctx.beginPath()
+      ctx.moveTo(bridgeDrag.start.x, bridgeDrag.start.y)
+      ctx.lineTo(bridgeDrag.end.x, bridgeDrag.end.y)
+      ctx.stroke()
+      ctx.restore()
+    },
   },
   {
     id: 'cut.stamp',
     label: '纹样印章',
     group: 'cut',
     hint: '盖一个传统纹样（锯齿纹 / 月牙纹 / 圆点纹 / 云纹）',
-    stubbed: true,
-    todo: '参数化纹样模板 → 掩码置 0；后续可做沿轮廓自动排列',
+    stubbed: false,
     params: [
       {
         key: 'pattern',
@@ -195,30 +447,56 @@ export const TOOLS: Tool[] = [
       { key: 'size', label: '尺寸(px)', type: 'number', min: 8, max: 200, step: 1, defaultValue: 48 },
       { key: 'density', label: '密度', type: 'number', min: 1, max: 10, step: 1, defaultValue: 3 },
     ],
-    ...stubHandlers('纹样印章'),
+    onPointerDown: (ctx) => {
+      if (!ctx.point) return
+      const pattern = strParam(ctx.params, 'pattern', 'sawtooth') as StampPattern
+      const size = Math.max(8, numParam(ctx.params, 'size', 48))
+      const density = numParam(ctx.params, 'density', 3)
+      stampPattern(ctx.mask, ctx.width, ctx.height, ctx.point.x, ctx.point.y, pattern, size, density)
+      ctx.redraw()
+      ctx.commit()
+      ctx.log(`纹样印章（${pattern}）`, {
+        pattern,
+        size,
+        density,
+        x: Math.round(ctx.point.x),
+        y: Math.round(ctx.point.y),
+      })
+    },
   },
   {
     id: 'transform.rotate',
     label: '旋转',
     group: 'transform',
     hint: '绕画布中心旋转',
-    stubbed: true,
-    todo: '仿射变换 + 二值重采样（最近邻），注意保持掩码尺寸',
+    stubbed: false,
     params: [{ key: 'angle', label: '角度(°)', type: 'number', min: -180, max: 180, step: 1, defaultValue: 15 }],
-    ...stubHandlers('旋转'),
+    onApply: (ctx) => {
+      const angle = numParam(ctx.params, 'angle', 15)
+      if (angle === 0) return
+      rotateMask(ctx.mask, ctx.width, ctx.height, angle)
+      ctx.commit()
+      ctx.log(`旋转 ${angle}°`, { angle })
+    },
   },
   {
     id: 'transform.translate',
     label: '平移',
     group: 'transform',
     hint: '整体平移画布内容',
-    stubbed: true,
-    todo: '平移后空白区域保持镂空；注意不要移出画布',
+    stubbed: false,
     params: [
       { key: 'dx', label: 'dx(px)', type: 'number', min: -512, max: 512, step: 1, defaultValue: 0 },
       { key: 'dy', label: 'dy(px)', type: 'number', min: -512, max: 512, step: 1, defaultValue: 0 },
     ],
-    ...stubHandlers('平移'),
+    onApply: (ctx) => {
+      const dx = numParam(ctx.params, 'dx', 0)
+      const dy = numParam(ctx.params, 'dy', 0)
+      if (dx === 0 && dy === 0) return
+      translateMask(ctx.mask, ctx.width, ctx.height, dx, dy)
+      ctx.commit()
+      ctx.log(`平移 (${dx}, ${dy})`, { dx, dy })
+    },
   },
   {
     id: 'view.pan',
