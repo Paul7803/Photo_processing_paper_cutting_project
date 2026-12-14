@@ -1,8 +1,8 @@
 fastapi>=0.115
 uvicorn>=0.30
 pydantic>=2.7
-numpy>=1.26
-opencv-python-headless>=4.9
+numpy>=2.0,<2.3
+opencv-python-headless==4.12.0.88
 pillow>=10.0
 
 # 可选（实现具体阶段时按需安装）
@@ -10,3 +10,5 @@ pillow>=10.0
 # scikit-image>=0.22
 # torch>=2.2          # 生成模型 / 深度估计
 # httpx>=0.27         # 运行 backend/tests
+
+fonttools>=4.50

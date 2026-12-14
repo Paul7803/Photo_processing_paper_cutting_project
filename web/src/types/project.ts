@@ -20,6 +20,7 @@ export interface Layer {
 }
 
 export interface TransformParams {
+  frame: 'none' | 'square' | 'circle'
   mode: 'silhouette' | 'lineart'
   detail: number
   lineWidth: number
@@ -120,7 +121,7 @@ export function createEmptyProject(): Project {
 }
 
 export function defaultTransformParams(): TransformParams {
-  return { mode: 'silhouette', detail: 0.5, lineWidth: 1, hollowRatio: 0.3, nLayers: 1 }
+  return { frame: 'none', mode: 'silhouette', detail: 0.5, lineWidth: 1, hollowRatio: 0.3, nLayers: 1 }
 }
 
 // ---------- 后端响应 ----------

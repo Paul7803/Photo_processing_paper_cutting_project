@@ -39,7 +39,7 @@ def test_health_lists_all_stages() -> None:
     assert r.status_code == 200
     body = r.json()
     assert body["total"] == 10
-    assert body["implemented"] == 0  # 骨架阶段：全部未实现
+    assert body["implemented"] == 4  # 图片、字形、分析、补桥
 
 
 def test_photo_transform_returns_mask() -> None:
@@ -49,7 +49,7 @@ def test_photo_transform_returns_mask() -> None:
     )
     assert r.status_code == 200
     body = r.json()
-    assert body["stubbed"] is True
+    assert body["stubbed"] is False
     assert body["layers"][0]["maskDataUrl"].startswith("data:image/png;base64,")
 
 
@@ -58,7 +58,7 @@ def test_text_and_glyph_transform() -> None:
     assert r.status_code == 200 and r.json()["stubbed"] is True
 
     r = client.post("/api/transform/glyph", json={"text": "福"})
-    assert r.status_code == 200 and r.json()["stubbed"] is True
+    assert r.status_code == 200 and r.json()["stubbed"] is False
 
 
 def test_workbench_analyze_bridge_unfold() -> None:
@@ -70,10 +70,10 @@ def test_workbench_analyze_bridge_unfold() -> None:
     assert r.status_code == 200
     report = r.json()
     assert report["nComponents"] >= 1
-    assert report["stubbed"] is True
+    assert report["stubbed"] is False
 
     r = client.post("/api/manufact/bridge", json={"maskDataUrl": mask})
-    assert r.status_code == 200 and r.json()["report"]["stubbed"] is True
+    assert r.status_code == 200 and r.json()["report"]["stubbed"] is False
 
     r = client.post("/api/fold/unfold", json={"sectorMaskDataUrl": mask, "n": 8, "size": 512})
     assert r.status_code == 200 and r.json()["stubbed"] is True
@@ -115,6 +115,6 @@ def test_headless_pipeline_runs_end_to_end() -> None:
         "export.svg",
         "export.png",
     ]
-    assert result["allStubbed"] is True
+    assert result["allStubbed"] is False
     assert len(result["layers"]) == 3
     assert len(result["frames"]) == 4

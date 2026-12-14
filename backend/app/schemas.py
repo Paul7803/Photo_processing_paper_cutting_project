@@ -28,6 +28,7 @@ class LayerModel(BaseModel):
 class TransformParams(BaseModel):
     """生成/变换参数。前端滑块直接映射到这些字段。"""
 
+    frame: Literal["none", "square", "circle"] = "none"
     mode: Literal["silhouette", "lineart"] = "silhouette"
     detail: float = Field(0.5, ge=0.0, le=1.0, description="细节层级")
     lineWidth: float = Field(1.0, ge=0.1, le=5.0, description="线条粗细倍率")
@@ -104,12 +105,12 @@ class FoldUnfoldResponse(BaseModel):
 
 class AnalyzeRequest(BaseModel):
     maskDataUrl: str
-    minWidthPx: float = 6.0
+    minWidthPx: float = Field(6.0, ge=1, le=40)
 
 
 class BridgeRequest(BaseModel):
     maskDataUrl: str
-    minWidthPx: float = 6.0
+    minWidthPx: float = Field(6.0, ge=1, le=40)
 
 
 class BridgeResponse(BaseModel):

@@ -1,11 +1,9 @@
-import { useState } from 'react'
 import { api } from '../api/client'
 import { Panel } from '../components/Panel'
 import { Slider } from '../components/Slider'
-import { StubBadge } from '../components/StubBadge'
 import { fileToDataUrl } from '../lib/image'
 import { useProject } from '../store/useProject'
-import { defaultTransformParams, type SourceKind, type TransformParams } from '../types/project'
+import { type SourceKind, type TransformParams } from '../types/project'
 
 const KINDS: { id: SourceKind; label: string; hint: string }[] = [
   { id: 'photo', label: '照片', hint: '上传人像 / 动物 / 建筑等照片' },
@@ -14,21 +12,22 @@ const KINDS: { id: SourceKind; label: string; hint: string }[] = [
 ]
 
 export function InputStage() {
-  const { setLayers, update, setStep, setBusy, setError, pushOp } = useProject()
-  const [kind, setKind] = useState<SourceKind>('photo')
-  const [imageUrl, setImageUrl] = useState('')
-  const [prompt, setPrompt] = useState('')
-  const [glyph, setGlyph] = useState('福')
-  const [params, setParams] = useState<TransformParams>(defaultTransformParams())
+  const { commit, busy, setLayers, update, setStep, setBusy, setError, pushOp } = useProject()
+  const { inputDraft, setInputDraft } = useProject()
+  const { kind, imageUrl, imageName, prompt, glyph, params } = inputDraft
+  const setKind = (kind: SourceKind) => setInputDraft({ kind })
+  const setPrompt = (prompt: string) => setInputDraft({ prompt })
+  const setGlyph = (glyph: string) => setInputDraft({ glyph })
 
   const setParam = <K extends keyof TransformParams>(key: K, value: TransformParams[K]) =>
-    setParams((p) => ({ ...p, [key]: value }))
+    setInputDraft({ params: { ...params, [key]: value } })
 
   const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
     try {
-      setImageUrl(await fileToDataUrl(file, 1024))
+      const imageUrl = await fileToDataUrl(file, 1024)
+      setInputDraft({ imageUrl, imageName: file.name })
     } catch (err) {
       setError(String(err))
     }
@@ -48,8 +47,10 @@ export function InputStage() {
             ? await api.transformText(prompt, params)
             : await api.transformGlyph(glyph, 'default', params)
 
+      commit()
       const sourceValue = kind === 'photo' ? imageUrl : kind === 'text' ? prompt : glyph
       update((p) => {
+        p.report = null
         p.meta.source = { kind, value: sourceValue }
       })
       setLayers(res.layers)
@@ -96,6 +97,7 @@ export function InputStage() {
                 onChange={onFile}
                 className="text-xs text-[#a3968a] file:mr-3 file:rounded file:border-0 file:bg-white/10 file:px-3 file:py-1.5 file:text-xs file:text-[#f2e9dc]"
               />
+              {imageUrl && <p className="text-xs text-[#a3968a]">已保留：{imageName || '输入图片'}，可直接调整参数重新生成，或选择文件替换。</p>}
               <div className="flex flex-1 items-center justify-center rounded border border-dashed border-white/10 bg-[#14110f]">
                 {imageUrl ? (
                   <img src={imageUrl} alt="输入照片" className="max-h-80 object-contain" />
@@ -116,18 +118,18 @@ export function InputStage() {
           )}
 
           {kind === 'glyph' && (
-            <input
+            <div className="space-y-3"><div className="flex gap-3">{['福', '喜', '囍'].map(c => <button key={c} onClick={() => setGlyph(c)} className="rounded bg-white/10 px-4 py-2">{c}</button>)}</div><input maxLength={8}
               value={glyph}
               onChange={(e) => setGlyph(e.target.value)}
-              placeholder="输入姓名 / 福 / 祝福语"
+              placeholder="输入 1–8 个字符"
               className="w-full rounded border border-white/10 bg-[#14110f] p-3 text-lg text-[#f2e9dc] outline-none focus:border-[#c8102e]"
-            />
+            /><select aria-label="字形边框" value={params.frame} onChange={e => setParam('frame', e.target.value as TransformParams['frame'])} className="rounded bg-[#14110f] p-2"><option value="none">无边框</option><option value="square">方框</option><option value="circle">圆框</option></select></div>
           )}
         </Panel>
 
         <button
           onClick={generate}
-          disabled={!canGenerate}
+          disabled={!canGenerate || !!busy || kind === 'text'}
           className="rounded-md bg-[#c8102e] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#a50e26] disabled:cursor-not-allowed disabled:opacity-40"
         >
           生成剪纸 →
@@ -181,12 +183,9 @@ export function InputStage() {
         <Panel title="说明">
           <p className="text-xs leading-relaxed text-[#a3968a]">
             这一步把输入变成<strong>二值掩码</strong>（255=纸，0=镂空）。
-            当前后端所有阶段都是占位实现，生成结果仅用于打通流程；
-            各阶段负责人见 <code className="text-[#f2e9dc]">GET /api/health</code>。
+            图片支持简单背景剪影和线稿，汉字支持笔画加粗与边框。调整参数后点击生成；下一步可检查孤岛并补桥。文字描述生成尚未接入。
           </p>
-          <div className="mt-2">
-            <StubBadge />
-          </div>
+
         </Panel>
       </div>
     </div>

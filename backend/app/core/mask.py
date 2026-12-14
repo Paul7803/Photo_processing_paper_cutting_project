@@ -10,7 +10,8 @@ import base64
 import io
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
+from fastapi import HTTPException
 
 
 def _to_bytes(data_url: str) -> bytes:
@@ -19,14 +20,30 @@ def _to_bytes(data_url: str) -> bytes:
     return base64.b64decode(data_url)
 
 
+def _open(data_url: str) -> Image.Image:
+    try:
+        if len(data_url) > 24_000_000:
+            raise ValueError('图片文件过大')
+        img = Image.open(io.BytesIO(_to_bytes(data_url)))
+        if img.width * img.height > 16_000_000:
+            raise ValueError('图片像素过多')
+        img.load()
+        return img
+    except Exception as exc:
+        raise HTTPException(422, '无法读取图片，请使用不超过 1600 万像素的有效图片') from exc
+
+
 def decode_image(data_url: str) -> np.ndarray:
-    """data URL → RGB uint8 数组。"""
-    return np.asarray(Image.open(io.BytesIO(_to_bytes(data_url))).convert("RGB"))
+    img = ImageOps.exif_transpose(_open(data_url)).convert('RGBA')
+    background = Image.new('RGBA', img.size, 'white')
+    return np.asarray(Image.alpha_composite(background, img).convert('RGB'))
 
 
 def decode_mask(data_url: str) -> np.ndarray:
-    """data URL → bool 掩码（True = 纸）。"""
-    return np.asarray(Image.open(io.BytesIO(_to_bytes(data_url))).convert("L")) > 127
+    img = _open(data_url)
+    if max(img.size) > 2048:
+        raise HTTPException(422, '掩码边长不能超过 2048 像素')
+    return np.asarray(img.convert('L')) > 127
 
 
 def encode_mask(mask: np.ndarray) -> str:
