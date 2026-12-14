@@ -32,7 +32,9 @@ class TransformParams(BaseModel):
     mode: Literal["silhouette", "lineart"] = "silhouette"
     detail: float = Field(0.5, ge=0.0, le=1.0, description="细节层级")
     lineWidth: float = Field(1.0, ge=0.1, le=5.0, description="线条粗细倍率")
-    hollowRatio: float = Field(0.3, ge=0.0, le=1.0, description="镂空比例")
+    backgroundTolerance: float = Field(0.3, ge=0.0, le=1.0)
+    fillHoles: bool = True
+    hollowRatio: float = Field(0.3, ge=0.0, le=1.0, description="旧参数，保留兼容；剪影改用 backgroundTolerance")
     nLayers: int = Field(1, ge=1, le=8, description="输出层数（>1 时用于纸雕灯箱）")
 
 

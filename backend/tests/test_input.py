@@ -76,3 +76,28 @@ def test_photo_aspect_ratio_and_line_width():
     thin=generate({'mode':'lineart','lineWidth':1})
     thick=generate({'mode':'lineart','lineWidth':4})
     assert thick.sum() > thin.sum() > 0
+
+
+def test_colour_silhouette_preserves_bright_subject():
+    from app.stages.transform_photo import silhouette
+    rgb = np.full((120,160,3), (65,140,210), np.uint8)
+    rgb[25:100,30:130] = (65,40,25)
+    rgb[40:70,60:100] = (245,245,235)
+    mask = silhouette(rgb, .3, True)
+    assert mask[55,80] and mask[80,80]
+    assert not mask[0,0]
+
+
+def test_fill_holes_preserves_open_gaps():
+    from app.stages.transform_photo import fill_holes, silhouette
+    mask = np.zeros((60,60),bool)
+    mask[10:50,10:50] = True
+    mask[20:25,20:25] = False
+    mask[10:30,35:40] = False
+    out = fill_holes(mask)
+    assert out[22,22]
+    assert not out[20,37]
+    rgb = np.full((60,60,3),(60,130,210),np.uint8)
+    rgb[mask] = (20,20,20)
+    assert not silhouette(rgb,.3,False)[22,22]
+    assert silhouette(rgb,.3,True)[22,22]

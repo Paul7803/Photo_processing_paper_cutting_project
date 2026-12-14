@@ -168,15 +168,22 @@ export function InputStage() {
               onChange={(v) => setParam('lineWidth', v)}
               format={(v) => `${v.toFixed(1)}×`}
             />
-            <Slider
-              label="镂空比例"
-              value={params.hollowRatio}
-              min={0}
-              max={1}
-              step={0.01}
-              onChange={(v) => setParam('hollowRatio', v)}
-              format={(v) => v.toFixed(2)}
-            />
+            {kind === 'photo' && params.mode === 'silhouette' && <>
+              <Slider
+                label="背景分离容差"
+                value={params.backgroundTolerance}
+                min={0} max={1} step={0.01}
+                onChange={(v) => setParam('backgroundTolerance', v)}
+                format={(v) => v.toFixed(2)}
+              />
+              <p className="text-[11px] text-[#a3968a]">越大越容易去除接近背景的颜色；若主体缺失请调低。</p>
+              <label className="flex items-center gap-2 text-xs text-[#a3968a]">
+                <input type="checkbox" checked={params.fillHoles} onChange={e => setParam('fillHoles', e.target.checked)} />
+                填充内部孔洞
+              </label>
+              <p className="text-[11px] text-[#a3968a]">保留通向外部的羽毛间隙；封闭的自然孔洞也会填充，可取消勾选。</p>
+            </>}
+
           </div>
         </Panel>
 
