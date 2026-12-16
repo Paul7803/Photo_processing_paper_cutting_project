@@ -1,0 +1,1277 @@
+/**
+ * 纸雕灯制作工坊弹窗（LampCreatorModal）。
+ *
+ * 完整覆盖纸雕灯定制全链路：
+ * 1. 导入素材：PNG / JPG / SVG / 01 二值矩阵 / 前序工作台作品 / 内置中式非遗范例；
+ * 2. 选择分层模式：单层纸雕灯 / 根据深度图生成多层（默认 3 层）/ 自适应图片分层（默认 3 层）；
+ * 3. 相框与构图：按原图比例自适应，曜石黑 / 胡桃棕 / 素雅白三色高级材质；
+ * 4. 光源系统：面光源（纯色/渐变/颜色分层）+ 可共存的点光源（太阳/月亮，支持画布内自由拖拽定位）+
+ *    可切换「背板主光 / 单层夹层发光」并自由选择发光纸层（散射至相邻层）；
+ * 5. 背景层（星空 / 精致细烟花）与前景层（松枝 / 竹叶 / 繁枝拱门）；
+ * 6. 物理微观细节：层间投影、切面边缘溢光、特种纸纤维肌理、前深后浅透光曲线；
+ * 7. 一键展开 3D 层叠检视、保存并摆上工作台、导出纸雕灯独立交互 HTML 与高清预览图。
+ */
+
+import {
+  Camera,
+  Code2,
+  Eye,
+  EyeOff,
+  FileCode2,
+  Layers,
+  Lightbulb,
+  Moon,
+  Save,
+  Sliders,
+  Sparkles,
+  Sun,
+  Upload,
+  X,
+} from 'lucide-react'
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useActiveLayer } from '../../store/useProject'
+import { LampPreviewEngine } from '../engine/LampPreviewEngine'
+import {
+  downloadDataUrl,
+  downloadTextFile,
+  exportPaperCutLampHtml,
+} from '../export/HtmlExporter'
+import { FRAME_FINISH_PALETTE } from '../graphics/LampCompositor'
+import {
+  buildPresetLampLayers,
+  LAMP_PRESETS,
+  type LampPresetKey,
+} from '../graphics/PaperCutPresets'
+import { layerSplitterService } from '../input/LayerSplitterService'
+import { patternInputAdapter, readFileAsDataUrl } from '../input/PatternInputAdapter'
+import { useShowcaseStore } from '../store/useShowcaseStore'
+import {
+  createDefaultLampLighting,
+  type AreaLightStyle,
+  type LampBackgroundEffect,
+  type LampForegroundEffect,
+  type LampFrameColor,
+  type LampLayerMode,
+  type LampLightingConfig,
+  type NormalizedPattern,
+  type PaperCutLamp,
+  type PointLightKind,
+} from '../types'
+
+type InspectorTab = 'layers' | 'lighting' | 'craft'
+
+const LIGHT_MOOD_PRESETS: Array<{
+  name: string
+  style: AreaLightStyle
+  color: string
+  top: string
+  bottom: string
+  bands: [string, string, string]
+  pointKind: PointLightKind
+  pointColor: string
+}> = [
+  {
+    name: '靛夜暖橙',
+    style: 'gradient',
+    color: '#e87830',
+    top: '#1b1448',
+    bottom: '#e66c2c',
+    bands: ['#191445', '#9e4742', '#ffbf5e'],
+    pointKind: 'sun',
+    pointColor: '#fff1bc',
+  },
+  {
+    name: '古阁金辉',
+    style: 'gradient',
+    color: '#f2a442',
+    top: '#4a2414',
+    bottom: '#ffd076',
+    bands: ['#3b1c0f', '#bd6628', '#ffe3a1'],
+    pointKind: 'sun',
+    pointColor: '#fff8d4',
+  },
+  {
+    name: '青岚月白',
+    style: 'gradient',
+    color: '#6e90c8',
+    top: '#0c122c',
+    bottom: '#4c739e',
+    bands: ['#0b1026', '#2c4878', '#a6cbe8'],
+    pointKind: 'moon',
+    pointColor: '#e8f3ff',
+  },
+  {
+    name: '朱砂绛韵',
+    style: 'bands',
+    color: '#d94532',
+    top: '#2b0d14',
+    bottom: '#f08640',
+    bands: ['#280e1a', '#b3342a', '#ffca75'],
+    pointKind: 'sun',
+    pointColor: '#ffe8b2',
+  },
+]
+
+function createInitialDraft(existing: PaperCutLamp | null): PaperCutLamp {
+  if (existing) {
+    return structuredClone(existing)
+  }
+  const preset = buildPresetLampLayers('palace-bridge')
+  return {
+    id: `lamp_${Date.now().toString(36)}`,
+    name: '未命名纸雕灯',
+    createdAt: Date.now(),
+    width: preset.width,
+    height: preset.height,
+    aspectRatio: preset.width / preset.height,
+    sourceDataUrl: preset.sourceDataUrl,
+    layerMode: 'depth',
+    frameColor: 'walnut',
+    lighting: createDefaultLampLighting(),
+    background: 'stars',
+    foreground: 'pine',
+    layers: preset.layers,
+    backendSplit: false,
+    splitNote: '已加载示范三层纸雕，可上传任意图片替换',
+  }
+}
+
+export function LampCreatorModal() {
+  const open = useShowcaseStore((s) => s.lampCreatorOpen)
+  const editingLampId = useShowcaseStore((s) => s.editingLampId)
+  const lamps = useShowcaseStore((s) => s.lamps)
+  const closeLampCreator = useShowcaseStore((s) => s.closeLampCreator)
+  const saveLamp = useShowcaseStore((s) => s.saveLamp)
+  const showToast = useShowcaseStore((s) => s.showToast)
+  const activeProjectLayer = useActiveLayer()
+
+  const existingLamp = editingLampId ? lamps.find((l) => l.id === editingLampId) ?? null : null
+  const [draft, setDraft] = useState<PaperCutLamp>(() => createInitialDraft(existingLamp))
+  const [sourcePattern, setSourcePattern] = useState<NormalizedPattern | null>(null)
+  const [depthMapDataUrl, setDepthMapDataUrl] = useState<string | undefined>(undefined)
+  const [targetLayerCount, setTargetLayerCount] = useState<number>(3)
+
+  const [tab, setTab] = useState<InspectorTab>('layers')
+  const [exploded, setExploded] = useState(false)
+  const [swing, setSwing] = useState(false)
+  const [splitting, setSplitting] = useState(false)
+  const [binaryDialogOpen, setBinaryDialogOpen] = useState(false)
+  const [binaryInputText, setBinaryInputText] = useState('')
+
+  const previewContainerRef = useRef<HTMLDivElement>(null)
+  const previewEngineRef = useRef<LampPreviewEngine | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const depthInputRef = useRef<HTMLInputElement>(null)
+
+  // 每次打开弹窗时同步草稿
+  useEffect(() => {
+    if (!open) return
+    const target = editingLampId ? lamps.find((l) => l.id === editingLampId) ?? null : null
+    const next = createInitialDraft(target)
+    setDraft(next)
+    setSourcePattern(null)
+    setDepthMapDataUrl(undefined)
+    setTargetLayerCount(Math.max(2, next.layers.length || 3))
+    setExploded(false)
+    setSwing(false)
+    setTab('layers')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingLampId])
+
+  // 初始化与销毁 3D 纸雕灯预览引擎
+  useEffect(() => {
+    if (!open || !previewContainerRef.current) return
+    const engine = new LampPreviewEngine(previewContainerRef.current)
+    previewEngineRef.current = engine
+    return () => {
+      engine.dispose()
+      previewEngineRef.current = null
+    }
+  }, [open])
+
+  // 节流刷新 3D 纸雕灯物理图层
+  useEffect(() => {
+    if (!open || !previewEngineRef.current) return
+    const timer = window.setTimeout(() => {
+      void previewEngineRef.current?.updateLamp(draft)
+    }, 60)
+    return () => window.clearTimeout(timer)
+  }, [open, draft])
+
+  useEffect(() => {
+    previewEngineRef.current?.setExploded(exploded)
+  }, [exploded])
+
+  useEffect(() => {
+    previewEngineRef.current?.setAutoSwing(swing)
+  }, [swing])
+
+  if (!open) return null
+
+  const updateLighting = (patch: Partial<LampLightingConfig>) => {
+    setDraft((prev) => ({
+      ...prev,
+      lighting: { ...prev.lighting, ...patch },
+    }))
+  }
+
+  /** 执行分层算法（单层 / 深度图分层 / 自适应分层） */
+  const runSplitForPattern = async (
+    pat: NormalizedPattern,
+    mode: LampLayerMode,
+    count: number,
+    customDepthUrl?: string,
+  ) => {
+    setSplitting(true)
+    try {
+      const res = await layerSplitterService.split({
+        pattern: pat,
+        mode,
+        layerCount: count,
+        depthMapDataUrl: customDepthUrl,
+      })
+      setDraft((prev) => ({
+        ...prev,
+        name: prev.name === '未命名纸雕灯' ? `${pat.name} · 纸雕灯` : prev.name,
+        width: pat.width,
+        height: pat.height,
+        aspectRatio: pat.aspectRatio,
+        sourceDataUrl: pat.originalDataUrl,
+        layerMode: mode,
+        layers: res.layers,
+        backendSplit: res.backendUsed,
+        splitNote: res.note,
+        lighting: {
+          ...prev.lighting,
+          activeInterLayerIndex: Math.min(prev.lighting.activeInterLayerIndex, Math.max(0, res.layers.length - 1)),
+        },
+      }))
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '纸雕分层失败')
+    } finally {
+      setSplitting(false)
+    }
+  }
+
+  const handleUploadFile = async (file: File | undefined) => {
+    if (!file) return
+    setSplitting(true)
+    try {
+      const pat = await patternInputAdapter.normalize({ kind: 'file', file })
+      setSourcePattern(pat)
+      await runSplitForPattern(pat, draft.layerMode, targetLayerCount, depthMapDataUrl)
+      showToast(`已导入「${pat.name}」并完成纸雕分层`)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '无法解析所选文件')
+    } finally {
+      setSplitting(false)
+    }
+  }
+
+  const handleImportBinaryText = async () => {
+    try {
+      const pat = await patternInputAdapter.normalize({
+        kind: 'binary-text',
+        name: '01矩阵剪纸',
+        text: binaryInputText,
+      })
+      setSourcePattern(pat)
+      setBinaryDialogOpen(false)
+      setBinaryInputText('')
+      await runSplitForPattern(pat, draft.layerMode, targetLayerCount, depthMapDataUrl)
+      showToast('已解析 0/1 二值矩阵并生成纸雕灯')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '0/1 二值编码格式不正确')
+    }
+  }
+
+  const handleImportFromWorkspace = async () => {
+    if (!activeProjectLayer) {
+      showToast('前序工作台暂无剪纸图层，请先在「输入/变换/工作台」生成作品')
+      return
+    }
+    setSplitting(true)
+    try {
+      const pat = await patternInputAdapter.normalize({
+        kind: 'project-layer',
+        layer: activeProjectLayer,
+      })
+      setSourcePattern(pat)
+      await runSplitForPattern(pat, draft.layerMode, targetLayerCount, depthMapDataUrl)
+      showToast('已承接前序工作台剪纸掩码')
+    } catch {
+      showToast('导入工作台图层失败')
+    } finally {
+      setSplitting(false)
+    }
+  }
+
+  const handleLoadPreset = (key: LampPresetKey) => {
+    const meta = LAMP_PRESETS.find((p) => p.key === key)!
+    const built = buildPresetLampLayers(key)
+    setSourcePattern(null)
+    setDepthMapDataUrl(undefined)
+    setTargetLayerCount(built.layers.length)
+    setDraft((prev) => ({
+      ...prev,
+      name: `${meta.title} · 纸雕灯`,
+      width: built.width,
+      height: built.height,
+      aspectRatio: built.width / built.height,
+      sourceDataUrl: built.sourceDataUrl,
+      layerMode: 'depth',
+      layers: built.layers,
+      backendSplit: false,
+      splitNote: `已载入「${meta.title}」三层非遗示范构图`,
+      lighting: {
+        ...prev.lighting,
+        activeInterLayerIndex: Math.min(prev.lighting.activeInterLayerIndex, built.layers.length - 1),
+      },
+    }))
+  }
+
+  const handleLayerModeChange = async (nextMode: LampLayerMode) => {
+    setDraft((prev) => ({ ...prev, layerMode: nextMode }))
+    if (sourcePattern) {
+      await runSplitForPattern(sourcePattern, nextMode, targetLayerCount, depthMapDataUrl)
+    } else if (nextMode === 'single' && draft.layers.length > 1) {
+      // 预设图切换为单层时保留中景主构图层
+      const main = draft.layers[Math.floor(draft.layers.length / 2)] ?? draft.layers[0]
+      setDraft((prev) => ({
+        ...prev,
+        layerMode: 'single',
+        layers: [{ ...main, id: 'single_0', name: '单层主剪纸', depthIndex: 0 }],
+        splitNote: '单层纸雕模式：保留核心主轮廓层',
+        lighting: { ...prev.lighting, activeInterLayerIndex: 0 },
+      }))
+    } else if (nextMode !== 'single' && draft.layers.length === 1) {
+      // 从单层切回多层时，基于当前源图自动拆分
+      const pat = await patternInputAdapter.normalize({
+        kind: 'data-url',
+        name: draft.name,
+        dataUrl: draft.sourceDataUrl,
+      })
+      setSourcePattern(pat)
+      await runSplitForPattern(pat, nextMode, targetLayerCount, depthMapDataUrl)
+    }
+  }
+
+  const handleDepthMapUpload = async (file: File | undefined) => {
+    if (!file) return
+    const url = await readFileAsDataUrl(file)
+    setDepthMapDataUrl(url)
+    const pat =
+      sourcePattern ??
+      (await patternInputAdapter.normalize({
+        kind: 'data-url',
+        name: draft.name,
+        dataUrl: draft.sourceDataUrl,
+      }))
+    setSourcePattern(pat)
+    await runSplitForPattern(pat, 'depth', targetLayerCount, url)
+    showToast('已按上传的深度图重新生成多层纸雕')
+  }
+
+  /** 点光源位置拖拽交互（在微缩画幅面板上点击或拖拽定位太阳/月亮） */
+  const handlePointPadPointer = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.buttons !== 1 && e.type !== 'pointerdown') return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const nx = Math.max(0.08, Math.min(0.92, (e.clientX - rect.left) / rect.width))
+    const ny = Math.max(0.08, Math.min(0.92, (e.clientY - rect.top) / rect.height))
+    updateLighting({ pointX: Number(nx.toFixed(3)), pointY: Number(ny.toFixed(3)) })
+  }
+
+  const handleSave = (asNew = false) => {
+    const finalLamp: PaperCutLamp = {
+      ...draft,
+      id: asNew ? `lamp_${Date.now().toString(36)}` : draft.id,
+      name: draft.name.trim() || '未命名纸雕灯',
+      createdAt: asNew ? Date.now() : draft.createdAt,
+    }
+    saveLamp(finalLamp)
+    showToast(`已将「${finalLamp.name}」摆上纸雕灯工作台`)
+    closeLampCreator()
+  }
+
+  const handleExportLampHtml = async () => {
+    try {
+      const html = await exportPaperCutLampHtml(draft)
+      downloadTextFile(html, `${draft.name.trim() || '纸雕灯'}.html`)
+      showToast('已导出纸雕灯独立交互 HTML')
+    } catch {
+      showToast('导出纸雕灯 HTML 失败')
+    }
+  }
+
+  const handleCapturePreviewPng = () => {
+    const png = previewEngineRef.current?.capturePng()
+    if (!png) return
+    downloadDataUrl(png, `${draft.name.trim() || '纸雕灯'}_3D预览.png`)
+    showToast('已保存纸雕灯 3D 高清预览图')
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-md sm:p-5">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".png,.jpg,.jpeg,.webp,.svg,.txt,.json"
+        className="hidden"
+        onChange={(e) => {
+          void handleUploadFile(e.target.files?.[0])
+          e.target.value = ''
+        }}
+      />
+      <input
+        ref={depthInputRef}
+        type="file"
+        accept=".png,.jpg,.jpeg,.webp"
+        className="hidden"
+        onChange={(e) => {
+          void handleDepthMapUpload(e.target.files?.[0])
+          e.target.value = ''
+        }}
+      />
+
+      <div className="flex h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-[#ffe0c0]/20 bg-[#17110e] shadow-[0_30px_80px_rgba(0,0,0,0.8)]">
+        {/* 顶栏 */}
+        <header className="flex items-center justify-between border-b border-[#ffe0c0]/12 bg-[#1c1511] px-5 py-3">
+          <div className="flex items-center gap-3">
+            <Sparkles className="h-4 w-4 text-[#f5b95b]" />
+            <h2 className="font-serif-cn m-0 text-base font-semibold tracking-[0.12em] text-[#ffeed8]">
+              纸雕灯制作工坊
+            </h2>
+            <span className="hidden rounded-full border border-[#ffe0c0]/15 bg-white/5 px-2.5 py-0.5 text-[11px] text-[#e0cbb2]/75 sm:inline-block">
+              比例 {draft.aspectRatio.toFixed(2)} · {draft.layers.length} 层 · {FRAME_FINISH_PALETTE[draft.frameColor].label}相框
+            </span>
+          </div>
+          <button
+            onClick={closeLampCreator}
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-[#f2e2ce] transition hover:bg-white/20"
+            title="关闭制作工坊"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </header>
+
+        {/* 主体双栏：左侧 3D 实时交互灯箱 + 右侧精细参数面板 */}
+        <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[1.28fr_1fr]">
+          {/* 左侧：3D 纸雕灯实时预览区 */}
+          <div className="relative flex min-h-[300px] flex-col bg-[#120e0c]">
+            <div ref={previewContainerRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
+
+            {/* 左上角状态提示 */}
+            <div className="pointer-events-none absolute left-4 top-4 flex flex-col gap-1.5">
+              <div className="inline-flex items-center gap-2 rounded-full border border-[#ffe0c0]/15 bg-[#16100d]/80 px-3 py-1 text-[11px] text-[#f2e3d0] backdrop-blur-md">
+                <span>拖拽 360° 检视厚度与阴影 · 滚轮缩放</span>
+                {splitting && <span className="text-[#f5b95b]">正在分层计算…</span>}
+              </div>
+              {draft.lighting.mode === 'interlayer' && (
+                <div className="inline-flex items-center gap-1.5 rounded-full border border-[#f5b95b]/35 bg-[#f5b95b]/15 px-3 py-1 text-[11px] text-[#ffe0a3] backdrop-blur-md">
+                  <Lightbulb className="h-3.5 w-3.5" />
+                  <span>
+                    夹层发光中：光源位于「{draft.layers[draft.lighting.activeInterLayerIndex]?.name ?? '第 1 层'}」下方
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* 底部预览快捷栏 */}
+            <div className="absolute inset-x-4 bottom-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-[#ffe0c0]/15 bg-[#16100d]/82 p-1 backdrop-blur-md">
+                <button
+                  onClick={() => setExploded((v) => !v)}
+                  className={`rounded-full px-3 py-1 text-xs transition ${
+                    exploded
+                      ? 'bg-[#df3f38] text-white'
+                      : 'text-[#f0e0cc]/80 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {exploded ? '合拢灯箱' : '展开 Z 轴层叠'}
+                </button>
+                <button
+                  onClick={() => setSwing((v) => !v)}
+                  className={`rounded-full px-3 py-1 text-xs transition ${
+                    swing
+                      ? 'bg-[#f5b95b]/25 text-[#ffe1a6]'
+                      : 'text-[#f0e0cc]/80 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {swing ? '停止摇曳' : '轻柔摇曳'}
+                </button>
+              </div>
+
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-[#ffe0c0]/15 bg-[#16100d]/82 p-1 backdrop-blur-md">
+                <button
+                  onClick={handleCapturePreviewPng}
+                  className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs text-[#f0e0cc]/85 hover:bg-white/10 hover:text-white"
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  存预览图
+                </button>
+                <button
+                  onClick={() => void handleExportLampHtml()}
+                  className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs text-[#f0e0cc]/85 hover:bg-white/10 hover:text-white"
+                >
+                  <Code2 className="h-3.5 w-3.5" />
+                  导出独立 HTML
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 右侧：三分栏专业定制器 */}
+          <div className="flex min-h-0 flex-col border-l border-[#ffe0c0]/12 bg-[#1a130f]">
+            {/* 选项卡 */}
+            <div className="grid grid-cols-3 border-b border-[#ffe0c0]/12 bg-[#1e1612] p-1.5">
+              {(
+                [
+                  { id: 'layers', label: '① 导入与分层', icon: Layers },
+                  { id: 'lighting', label: '② 相框与光源', icon: Lightbulb },
+                  { id: 'craft', label: '③ 纸感与细节', icon: Sliders },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  onClick={() => setTab(id)}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+                    tab === id
+                      ? 'bg-gradient-to-b from-[#df3f38] to-[#c42d27] text-white shadow'
+                      : 'text-[#e0cbb2]/70 hover:bg-white/5 hover:text-[#fff3e4]'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* 参数滚动区 */}
+            <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs">
+              {tab === 'layers' && (
+                <>
+                  {/* 1. 导入图片 */}
+                  <section className="space-y-2.5 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-[#ffebd0]">第一步 · 导入剪纸或图像</span>
+                      <span className="text-[10.5px] text-[#e0cbb2]/55">PNG / JPG / SVG / 01编码</span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <button
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-[#df3f38]/90 text-xs text-white hover:bg-[#e84b44]"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        上传文件
+                      </button>
+                      <button
+                        onClick={() => void handleImportFromWorkspace()}
+                        className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#ffe0c0]/18 bg-white/8 text-[#f6e8d6] hover:bg-white/15"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-[#f0b45c]" />
+                        工作台作品
+                      </button>
+                      <button
+                        onClick={() => setBinaryDialogOpen((v) => !v)}
+                        className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#ffe0c0]/18 bg-white/8 text-[#f6e8d6] hover:bg-white/15"
+                      >
+                        <FileCode2 className="h-3.5 w-3.5" />
+                        01 编码
+                      </button>
+                    </div>
+
+                    {binaryDialogOpen && (
+                      <div className="space-y-2 rounded-lg border border-[#ffe0c0]/15 bg-black/30 p-2.5">
+                        <textarea
+                          rows={4}
+                          value={binaryInputText}
+                          onChange={(e) => setBinaryInputText(e.target.value)}
+                          placeholder="粘贴 0/1 二值矩阵（如 JSON 二维数组或逐行 010110 文本）…"
+                          className="w-full rounded-md border border-white/10 bg-black/40 p-2 font-mono text-[11px] text-[#f5e7d5] outline-none focus:border-[#df3f38]"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button
+                            onClick={() => setBinaryDialogOpen(false)}
+                            className="rounded px-2.5 py-1 text-[11px] text-[#d6c2ac] hover:bg-white/10"
+                          >
+                            取消
+                          </button>
+                          <button
+                            onClick={() => void handleImportBinaryText()}
+                            className="rounded bg-[#df3f38] px-3 py-1 text-[11px] text-white"
+                          >
+                            解析生成
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 中式非遗范例速选 */}
+                    <div className="pt-1">
+                      <div className="mb-1.5 text-[11px] text-[#e0cbb2]/65">或选用内置中式多层范例：</div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {LAMP_PRESETS.map((p) => (
+                          <button
+                            key={p.key}
+                            onClick={() => handleLoadPreset(p.key)}
+                            className="rounded-lg border border-[#ffe0c0]/12 bg-white/[0.04] px-2.5 py-1.5 text-left transition hover:border-[#f5b95b]/45 hover:bg-white/10"
+                          >
+                            <div className="font-medium text-[#fff1df]">{p.title}</div>
+                            <div className="text-[10px] text-[#e0cbb2]/55">{p.subtitle}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* 2. 选择分层模式 */}
+                  <section className="space-y-2.5 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
+                    <span className="block font-medium text-[#ffebd0]">第二步 · 选择纸雕分层模式</span>
+                    <div className="grid grid-cols-1 gap-1.5">
+                      {(
+                        [
+                          {
+                            id: 'single',
+                            title: '单层纸雕灯',
+                            desc: '保留单一完整剪纸主层，呈现纯粹剪影透光',
+                          },
+                          {
+                            id: 'depth',
+                            title: '根据深度图生成多层纸雕灯',
+                            desc: '默认 3 层（预留后端深度算法接口，支持上传自定义深度图）',
+                          },
+                          {
+                            id: 'adaptive',
+                            title: '自适应图片分层',
+                            desc: '默认 3 层，按画面明暗结构自动拆分远、中、近三层',
+                          },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          onClick={() => void handleLayerModeChange(opt.id)}
+                          className={`rounded-xl border px-3 py-2 text-left transition ${
+                            draft.layerMode === opt.id
+                              ? 'border-[#e85a52]/75 bg-[#d43831]/22 text-white'
+                              : 'border-[#ffe0c0]/12 bg-white/[0.03] text-[#e8d6c0]/80 hover:bg-white/8'
+                          }`}
+                        >
+                          <div className="font-medium">{opt.title}</div>
+                          <div className="mt-0.5 text-[10.5px] opacity-70">{opt.desc}</div>
+                        </button>
+                      ))}
+                    </div>
+
+                    {draft.layerMode !== 'single' && (
+                      <div className="space-y-2 pt-1">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[#e0cbb2]/80">拆分纸层数（默认 3 层）</span>
+                          <div className="flex items-center gap-1">
+                            {[2, 3, 4, 5].map((n) => (
+                              <button
+                                key={n}
+                                onClick={async () => {
+                                  setTargetLayerCount(n)
+                                  const pat =
+                                    sourcePattern ??
+                                    (await patternInputAdapter.normalize({
+                                      kind: 'data-url',
+                                      name: draft.name,
+                                      dataUrl: draft.sourceDataUrl,
+                                    }))
+                                  setSourcePattern(pat)
+                                  await runSplitForPattern(pat, draft.layerMode, n, depthMapDataUrl)
+                                }}
+                                className={`h-6 w-7 rounded-md text-[11px] ${
+                                  targetLayerCount === n
+                                    ? 'bg-[#df3f38] text-white'
+                                    : 'bg-white/10 text-[#e0cbb2]/75 hover:bg-white/20'
+                                }`}
+                              >
+                                {n}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {draft.layerMode === 'depth' && (
+                          <button
+                            onClick={() => depthInputRef.current?.click()}
+                            className="w-full rounded-lg border border-dashed border-[#f5b95b]/35 bg-[#f5b95b]/10 py-1.5 text-[11px] text-[#ffe1a6] hover:bg-[#f5b95b]/18"
+                          >
+                            {depthMapDataUrl ? '已加载自定义深度图 · 点击更换' : '可选：上传灰度深度图（亮近暗远）'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {draft.splitNote && (
+                      <div className="rounded-lg bg-black/25 px-2.5 py-1.5 text-[10.5px] text-[#e8cfa8]/80">
+                        {draft.splitNote}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* 3. 分层清单与单层开关 */}
+                  <section className="space-y-2 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
+                    <span className="block font-medium text-[#ffebd0]">剪纸图层栈（远 → 近）</span>
+                    <div className="space-y-1.5">
+                      {draft.layers.map((layer, idx) => (
+                        <div
+                          key={layer.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-[#ffe0c0]/10 bg-black/25 px-2.5 py-1.5"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="flex h-5 w-5 items-center justify-center rounded bg-white/10 text-[10px] font-semibold text-[#ffd79e]">
+                              L{idx + 1}
+                            </span>
+                            <span className="text-[11.5px] text-[#f5e7d5]">{layer.name}</span>
+                          </div>
+                          <button
+                            onClick={() =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                layers: prev.layers.map((l) =>
+                                  l.id === layer.id ? { ...l, visible: !l.visible } : l,
+                                ),
+                              }))
+                            }
+                            className="rounded p-1 text-[#e0cbb2]/75 hover:bg-white/10 hover:text-white"
+                            title={layer.visible ? '隐藏此层' : '显示此层'}
+                          >
+                            {layer.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5 opacity-45" />}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                </>
+              )}
+
+              {tab === 'lighting' && (
+                <>
+                  {/* 相框材质（黑/棕/白高级感） */}
+                  <section className="space-y-2 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-[#ffebd0]">相框材质（自适应长宽比）</span>
+                      <span className="text-[10.5px] text-[#e0cbb2]/55">{draft.width}×{draft.height}</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(['obsidian', 'walnut', 'ivory'] as LampFrameColor[]).map((c) => {
+                        const finish = FRAME_FINISH_PALETTE[c]
+                        const active = draft.frameColor === c
+                        return (
+                          <button
+                            key={c}
+                            onClick={() => setDraft((prev) => ({ ...prev, frameColor: c }))}
+                            className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 transition ${
+                              active
+                                ? 'border-[#f5b95b] bg-[#f5b95b]/15 text-white'
+                                : 'border-[#ffe0c0]/12 bg-white/[0.03] text-[#e0cbb2]/80 hover:bg-white/10'
+                            }`}
+                          >
+                            <span
+                              className="h-4 w-4 shrink-0 rounded-full border border-white/30 shadow-inner"
+                              style={{ backgroundColor: finish.baseHex }}
+                            />
+                            <span className="text-xs">{finish.label}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </section>
+
+                  {/* 光源布置模式：背板主光 vs 单层夹层发光 */}
+                  <section className="space-y-2.5 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
+                    <span className="block font-medium text-[#ffebd0]">光源布置模式</span>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        onClick={() => updateLighting({ mode: 'backplate' })}
+                        className={`rounded-xl border px-3 py-2 text-left transition ${
+                          draft.lighting.mode === 'backplate'
+                            ? 'border-[#e85a52]/80 bg-[#d43831]/22 text-white'
+                            : 'border-[#ffe0c0]/12 bg-white/[0.03] text-[#e0cbb2]/75'
+                        }`}
+                      >
+                        <div className="font-medium">背板主光模式</div>
+                        <div className="mt-0.5 text-[10px] opacity-70">整体后置透光 · 前深后浅</div>
+                      </button>
+                      <button
+                        onClick={() => updateLighting({ mode: 'interlayer' })}
+                        className={`rounded-xl border px-3 py-2 text-left transition ${
+                          draft.lighting.mode === 'interlayer'
+                            ? 'border-[#f5b95b]/80 bg-[#f5b95b]/20 text-[#fff4dd]'
+                            : 'border-[#ffe0c0]/12 bg-white/[0.03] text-[#e0cbb2]/75'
+                        }`}
+                      >
+                        <div className="font-medium">单层夹层发光</div>
+                        <div className="mt-0.5 text-[10px] opacity-70">指定纸层下方发光并向邻层散射</div>
+                      </button>
+                    </div>
+
+                    {/* 夹层发光：可视化 Z 轴层位切换轨道 */}
+                    {draft.lighting.mode === 'interlayer' && (
+                      <div className="space-y-1.5 rounded-xl border border-[#f5b95b]/25 bg-[#f5b95b]/[0.07] p-2.5">
+                        <div className="flex items-center justify-between text-[11px] text-[#ffe1a6]">
+                          <span>点击选择发光片所在剪纸层（建议配合「展开层叠」观察）</span>
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          {draft.layers.map((layer, idx) => {
+                            const selected = draft.lighting.activeInterLayerIndex === idx
+                            return (
+                              <button
+                                key={layer.id}
+                                onClick={() => updateLighting({ activeInterLayerIndex: idx })}
+                                className={`flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] transition ${
+                                  selected
+                                    ? 'bg-gradient-to-r from-[#f5b95b]/35 to-[#df6838]/30 font-medium text-[#fff6e0] ring-1 ring-[#f5b95b]/70'
+                                    : 'bg-black/25 text-[#e0cbb2]/75 hover:bg-white/10'
+                                }`}
+                              >
+                                <span>
+                                  L{idx + 1} · {layer.name}
+                                </span>
+                                <span className="text-[10px]">
+                                  {selected ? '✦ 光源置于此层下方' : '点击切换'}
+                                </span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </section>
+
+                  {/* 面光源配置（纯色 / 渐变 / 颜色分层） */}
+                  <section className="space-y-2.5 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-[#ffebd0]">面光源（氛围背光）</span>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#e0cbb2]">
+                        <input
+                          type="checkbox"
+                          checked={draft.lighting.areaEnabled}
+                          onChange={(e) => updateLighting({ areaEnabled: e.target.checked })}
+                          className="accent-[#df3f38]"
+                        />
+                        启用
+                      </label>
+                    </div>
+
+                    {/* 快捷色温氛围方案 */}
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {LIGHT_MOOD_PRESETS.map((m) => (
+                        <button
+                          key={m.name}
+                          onClick={() =>
+                            updateLighting({
+                              areaEnabled: true,
+                              areaStyle: m.style,
+                              areaColor: m.color,
+                              areaGradientTop: m.top,
+                              areaGradientBottom: m.bottom,
+                              areaBandColors: m.bands,
+                              pointKind: m.pointKind,
+                              pointColor: m.pointColor,
+                            })
+                          }
+                          className="rounded-lg border border-[#ffe0c0]/15 px-1.5 py-1.5 text-[11px] text-[#fff2e0] transition hover:border-[#f5b95b]/60"
+                          style={{
+                            background: `linear-gradient(180deg, ${m.top}, ${m.bottom})`,
+                          }}
+                        >
+                          {m.name}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'solid', label: '纯色面光' },
+                          { id: 'gradient', label: '冷暖渐变' },
+                          { id: 'bands', label: '颜色分层' },
+                        ] as const
+                      ).map((st) => (
+                        <button
+                          key={st.id}
+                          onClick={() => updateLighting({ areaStyle: st.id })}
+                          className={`rounded-lg py-1.5 text-[11px] transition ${
+                            draft.lighting.areaStyle === st.id
+                              ? 'bg-[#df3f38] text-white'
+                              : 'bg-white/8 text-[#e0cbb2]/75 hover:bg-white/15'
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {draft.lighting.areaStyle === 'solid' && (
+                      <div className="flex items-center justify-between">
+                        <span className="text-[#e0cbb2]/80">面光源颜色</span>
+                        <input
+                          type="color"
+                          value={draft.lighting.areaColor}
+                          onChange={(e) => updateLighting({ areaColor: e.target.value })}
+                          className="h-7 w-14 cursor-pointer rounded border border-white/20 bg-transparent"
+                        />
+                      </div>
+                    )}
+
+                    {draft.lighting.areaStyle === 'gradient' && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="flex items-center justify-between rounded-lg bg-black/25 px-2.5 py-1.5">
+                          <span className="text-[#e0cbb2]/80">顶部冷/暗色</span>
+                          <input
+                            type="color"
+                            value={draft.lighting.areaGradientTop}
+                            onChange={(e) => updateLighting({ areaGradientTop: e.target.value })}
+                            className="h-6 w-10 cursor-pointer bg-transparent"
+                          />
+                        </label>
+                        <label className="flex items-center justify-between rounded-lg bg-black/25 px-2.5 py-1.5">
+                          <span className="text-[#e0cbb2]/80">底部暖/亮色</span>
+                          <input
+                            type="color"
+                            value={draft.lighting.areaGradientBottom}
+                            onChange={(e) => updateLighting({ areaGradientBottom: e.target.value })}
+                            className="h-6 w-10 cursor-pointer bg-transparent"
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    {draft.lighting.areaStyle === 'bands' && (
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(['上层色带', '中层色带', '下层色带'] as const).map((lbl, idx) => (
+                          <label
+                            key={lbl}
+                            className="flex flex-col items-center gap-1 rounded-lg bg-black/25 p-1.5 text-[10.5px] text-[#e0cbb2]/80"
+                          >
+                            <span>{lbl}</span>
+                            <input
+                              type="color"
+                              value={draft.lighting.areaBandColors[idx]}
+                              onChange={(e) => {
+                                const next: [string, string, string] = [...draft.lighting.areaBandColors]
+                                next[idx] = e.target.value
+                                updateLighting({ areaBandColors: next })
+                              }}
+                              className="h-6 w-full cursor-pointer bg-transparent"
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    )}
+
+                    <RangeControl
+                      label="面光源亮度"
+                      value={draft.lighting.areaIntensity}
+                      min={0.2}
+                      max={1.8}
+                      step={0.05}
+                      format={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => updateLighting({ areaIntensity: v })}
+                    />
+                  </section>
+
+                  {/* 点光源（太阳 / 月亮，可与面光源共存，支持自由拖拽位置） */}
+                  <section className="space-y-2.5 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-[#ffebd0]">点光源（可与面光源共存）</span>
+                      <div className="flex gap-1">
+                        {(
+                          [
+                            { id: 'none', label: '关闭', icon: null },
+                            { id: 'sun', label: '太阳', icon: Sun },
+                            { id: 'moon', label: '月亮', icon: Moon },
+                          ] as const
+                        ).map(({ id, label, icon: Icon }) => (
+                          <button
+                            key={id}
+                            onClick={() =>
+                              updateLighting({
+                                pointKind: id,
+                                pointColor: id === 'moon' ? '#e8f3ff' : '#fff1bc',
+                              })
+                            }
+                            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] transition ${
+                              draft.lighting.pointKind === id
+                                ? 'bg-[#f5b95b] font-medium text-[#1c120b]'
+                                : 'bg-white/8 text-[#e0cbb2]/75 hover:bg-white/15'
+                            }`}
+                          >
+                            {Icon && <Icon className="h-3 w-3" />}
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {draft.lighting.pointKind !== 'none' && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-[11px] text-[#e0cbb2]/70">
+                          <span>在下方画框中点击或拖拽确定{draft.lighting.pointKind === 'sun' ? '太阳' : '月亮'}位置</span>
+                          <span className="tabular-nums">
+                            ({Math.round(draft.lighting.pointX * 100)}%, {Math.round(draft.lighting.pointY * 100)}%)
+                          </span>
+                        </div>
+                        <div
+                          onPointerDown={handlePointPadPointer}
+                          onPointerMove={handlePointPadPointer}
+                          style={{
+                            aspectRatio: `${Math.max(0.7, Math.min(1.8, draft.aspectRatio))}`,
+                            background: `linear-gradient(180deg, ${draft.lighting.areaGradientTop}, ${draft.lighting.areaGradientBottom})`,
+                          }}
+                          className="relative mx-auto max-h-28 w-full cursor-crosshair overflow-hidden rounded-lg border border-[#ffe0c0]/25"
+                        >
+                          <div
+                            style={{
+                              left: `${draft.lighting.pointX * 100}%`,
+                              top: `${draft.lighting.pointY * 100}%`,
+                            }}
+                            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+                          >
+                            <div
+                              className={`h-6 w-6 rounded-full border-2 border-white ${
+                                draft.lighting.pointKind === 'moon'
+                                  ? 'bg-[#e6f3ff] shadow-[0_0_18px_#b7d8ff]'
+                                  : 'bg-[#fff3b8] shadow-[0_0_20px_#ffad33]'
+                              }`}
+                            />
+                          </div>
+                        </div>
+
+                        <RangeControl
+                          label="发光核心大小"
+                          value={draft.lighting.pointRadius}
+                          min={0.08}
+                          max={0.34}
+                          step={0.01}
+                          format={(v) => `${Math.round(v * 100)}%`}
+                          onChange={(v) => updateLighting({ pointRadius: v })}
+                        />
+                        <RangeControl
+                          label="点光源强度"
+                          value={draft.lighting.pointIntensity}
+                          min={0.3}
+                          max={1.7}
+                          step={0.05}
+                          format={(v) => `${Math.round(v * 100)}%`}
+                          onChange={(v) => updateLighting({ pointIntensity: v })}
+                        />
+                      </div>
+                    )}
+                  </section>
+
+                  {/* 背景层 & 前景帧景装饰 */}
+                  <section className="space-y-3 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
+                    <div>
+                      <span className="mb-1.5 block font-medium text-[#ffebd0]">背景装饰层（可选）</span>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'none', label: '无装饰' },
+                            { id: 'stars', label: '细碎星空' },
+                            { id: 'fireworks', label: '精致微烟花' },
+                          ] as Array<{ id: LampBackgroundEffect; label: string }>
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            onClick={() => setDraft((prev) => ({ ...prev, background: opt.id }))}
+                            className={`rounded-lg py-1.5 text-[11px] transition ${
+                              draft.background === opt.id
+                                ? 'bg-[#df3f38] text-white'
+                                : 'bg-white/8 text-[#e0cbb2]/75 hover:bg-white/15'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="mb-1.5 block font-medium text-[#ffebd0]">
+                        前景花纹帧景（可选 · 边缘点缀）
+                      </span>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {(
+                          [
+                            { id: 'none', label: '无前景' },
+                            { id: 'pine', label: '松枝' },
+                            { id: 'bamboo', label: '竹叶' },
+                            { id: 'canopy', label: '繁枝拱门' },
+                          ] as Array<{ id: LampForegroundEffect; label: string }>
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            onClick={() => setDraft((prev) => ({ ...prev, foreground: opt.id }))}
+                            className={`rounded-lg py-1.5 text-[11px] transition ${
+                              draft.foreground === opt.id
+                                ? 'bg-[#df3f38] text-white'
+                                : 'bg-white/8 text-[#e0cbb2]/75 hover:bg-white/15'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </section>
+                </>
+              )}
+
+              {tab === 'craft' && (
+                <section className="space-y-3.5 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-4">
+                  <span className="block font-medium text-[#ffebd0]">物理光影与宣纸质感微调</span>
+
+                  <RangeControl
+                    label="特种纸纤维肌理（消除塑料感）"
+                    value={draft.lighting.paperFiberStrength}
+                    min={0}
+                    max={1}
+                    step={0.04}
+                    format={(v) => `${Math.round(v * 100)}%`}
+                    onChange={(v) => updateLighting({ paperFiberStrength: v })}
+                  />
+                  <RangeControl
+                    label="层间投影深度（物理厚度感）"
+                    value={draft.lighting.shadowDepth}
+                    min={0}
+                    max={1.5}
+                    step={0.05}
+                    format={(v) => `${Math.round(v * 100)}%`}
+                    onChange={(v) => updateLighting({ shadowDepth: v })}
+                  />
+                  <RangeControl
+                    label="激光切面边缘溢光（Rim Light）"
+                    value={draft.lighting.rimLightIntensity}
+                    min={0}
+                    max={1.5}
+                    step={0.05}
+                    format={(v) => `${Math.round(v * 100)}%`}
+                    onChange={(v) => updateLighting({ rimLightIntensity: v })}
+                  />
+                  <RangeControl
+                    label="灯光漫反射与向邻层散射"
+                    value={draft.lighting.scatterStrength}
+                    min={0.1}
+                    max={1.5}
+                    step={0.05}
+                    format={(v) => `${Math.round(v * 100)}%`}
+                    onChange={(v) => updateLighting({ scatterStrength: v })}
+                  />
+                  <RangeControl
+                    label="前深后浅透光衰减曲率"
+                    value={draft.lighting.translucencyCurve}
+                    min={0.5}
+                    max={1.6}
+                    step={0.05}
+                    format={(v) => v.toFixed(2)}
+                    onChange={(v) => updateLighting({ translucencyCurve: v })}
+                  />
+                  <RangeControl
+                    label="纸层 Z 轴间距"
+                    value={draft.lighting.layerSpacing}
+                    min={0.5}
+                    max={2.0}
+                    step={0.05}
+                    format={(v) => `${v.toFixed(2)}×`}
+                    onChange={(v) => updateLighting({ layerSpacing: v })}
+                  />
+
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[#e0cbb2]/85">纸张底色暖度</span>
+                    <div className="flex items-center gap-2">
+                      {['#f4e6d0', '#ffe3be', '#e8dfd5', '#d9e3ee'].map((tint) => (
+                        <button
+                          key={tint}
+                          onClick={() => updateLighting({ paperTint: tint })}
+                          style={{ backgroundColor: tint }}
+                          className={`h-5 w-5 rounded-full border ${
+                            draft.lighting.paperTint === tint ? 'scale-110 border-[#f5b95b] ring-2 ring-[#f5b95b]/50' : 'border-white/30'
+                          }`}
+                          title={tint}
+                        />
+                      ))}
+                      <input
+                        type="color"
+                        value={draft.lighting.paperTint}
+                        onChange={(e) => updateLighting({ paperTint: e.target.value })}
+                        className="h-6 w-8 cursor-pointer bg-transparent"
+                      />
+                    </div>
+                  </div>
+                </section>
+              )}
+            </div>
+
+            {/* 底部命名与保存栏 */}
+            <footer className="flex flex-wrap items-center gap-2 border-t border-[#ffe0c0]/12 bg-[#1c1511] px-4 py-3">
+              <input
+                type="text"
+                value={draft.name}
+                onChange={(e) => setDraft((prev) => ({ ...prev, name: e.target.value }))}
+                placeholder="给这盏纸雕灯起个雅致的名称…"
+                className="min-w-0 flex-1 rounded-lg border border-[#ffe0c0]/15 bg-black/30 px-3 py-2 text-xs text-[#fff4e6] outline-none focus:border-[#df3f38]"
+              />
+              {existingLamp && (
+                <button
+                  onClick={() => handleSave(true)}
+                  className="rounded-lg border border-[#ffe0c0]/20 bg-white/8 px-3 py-2 text-xs text-[#f6e8d6] hover:bg-white/15"
+                >
+                  另存新灯
+                </button>
+              )}
+              <button
+                onClick={() => handleSave(false)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-b from-[#df3f38] to-[#c42d27] px-4 py-2 text-xs font-medium text-white shadow-lg shadow-[#c42d27]/35 hover:brightness-110"
+              >
+                <Save className="h-3.5 w-3.5" />
+                保存并摆上工作台
+              </button>
+            </footer>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function RangeControl({
+  label,
+  value,
+  min,
+  max,
+  step,
+  format,
+  onChange,
+}: {
+  label: string
+  value: number
+  min: number
+  max: number
+  step: number
+  format: (v: number) => string
+  onChange: (v: number) => void
+}) {
+  return (
+    <label className="flex flex-col gap-1">
+      <div className="flex items-center justify-between text-[11px]">
+        <span className="text-[#e0cbb2]/85">{label}</span>
+        <span className="tabular-nums text-[#ffe3b8]">{format(value)}</span>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/12 accent-[#df3f38]"
+      />
+    </label>
+  )
+}
