@@ -182,9 +182,9 @@ export class LampPreviewEngine {
     const boxW = ratio >= 1 ? 1.44 : 1.44 * ratio
     const boxH = ratio >= 1 ? 1.44 / ratio : 1.44
 
-    const texMax = 560
-    const texW = ratio >= 1 ? texMax : Math.max(160, Math.round(texMax * ratio))
-    const texH = ratio >= 1 ? Math.max(160, Math.round(texMax / ratio)) : texMax
+    const texMax = 720
+    const texW = ratio >= 1 ? texMax : Math.max(220, Math.round(texMax * ratio))
+    const texH = ratio >= 1 ? Math.max(220, Math.round(texMax / ratio)) : texMax
 
     const { lighting } = lamp
     const visibleLayers = lamp.layers.filter((l) => l.visible)
@@ -196,13 +196,13 @@ export class LampPreviewEngine {
     const bgCanvas = renderBackgroundDecorationCanvas(lamp.background, texW, texH)
     const fgMask = renderForegroundMaskCanvas(lamp.foreground, texW, texH)
 
-    // 2. 并行渲染所有纸层 + 真实高斯模糊柔和层间阴影贴图
-    const blurBase = Math.max(4, Math.round(Math.min(texW, texH) * 0.022 * lighting.shadowDepth * lighting.layerSpacing))
+    // 2. 并行渲染所有纸层（优先从平滑 SVG 矢量掩码以 896px 高分抗锯齿光栅化）+ 真实高斯模糊柔和层间阴影
+    const blurBase = Math.max(5, Math.round(Math.min(texW, texH) * 0.022 * lighting.shadowDepth * lighting.layerSpacing))
     const [layerCanvases, shadowCanvases, fgCanvas, fgShadowCanvas] = await Promise.all([
       Promise.all(
         visibleLayers.map((layer, idx) =>
           renderPaperLayerCanvas(
-            layer.maskDataUrl,
+            layer.svgDataUrl ?? layer.maskDataUrl,
             idx,
             total,
             lighting,
@@ -218,7 +218,7 @@ export class LampPreviewEngine {
         visibleLayers.map((layer, idx) =>
           lighting.shadowDepth > 0.04
             ? renderSoftShadowCanvas(
-                layer.maskDataUrl,
+                layer.svgDataUrl ?? layer.maskDataUrl,
                 texW,
                 texH,
                 blurBase * (0.75 + (idx / Math.max(1, total)) * 0.55),
@@ -251,16 +251,25 @@ export class LampPreviewEngine {
     const makeTex = (c: HTMLCanvasElement): THREE.CanvasTexture => {
       const tex = new THREE.CanvasTexture(c)
       tex.colorSpace = THREE.SRGBColorSpace
+      tex.minFilter = THREE.LinearMipmapLinearFilter
+      tex.magFilter = THREE.LinearFilter
+      tex.generateMipmaps = true
       tex.anisotropy = 8
       tex.needsUpdate = true
       return tex
     }
 
     let zIndex = 0
+    let renderOrderCursor = 10
     const pushLayerNode = (group: THREE.Group) => {
       const baseZ = -boxDepth * 0.5 + 0.032 + zIndex * baseGap
       const explodedZ = (zIndex - slotCount * 0.45) * explodedGap
       group.position.z = THREE.MathUtils.lerp(baseZ, explodedZ, this.explodedCurrent)
+      group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.renderOrder = renderOrderCursor++
+        }
+      })
       this.layersGroup.add(group)
       this.layerNodes.push({ group, baseZ, explodedZ })
       zIndex++
@@ -337,30 +346,30 @@ export class LampPreviewEngine {
         layerGroup.add(shMesh)
       }
 
-      // 纸张实体正面（高自发光忠实还原物理透射色彩，同时保持纸面粗糙哑光质感）
-      const paperMat = new THREE.MeshBasicMaterial({
-        map: tex,
-        transparent: true,
-        alphaTest: 0.03,
-        side: THREE.DoubleSide,
-      })
-      const frontMesh = new THREE.Mesh(new THREE.PlaneGeometry(boxW, boxH), paperMat)
-      layerGroup.add(frontMesh)
-
-      // 纸张微厚度背面切边（暖琥珀暗切边，侧看显纸张厚度且不产生生硬白描边）
+      // 纸张微厚度背面切边（置于正面之前绘制，柔和抗锯齿无硬裁剪）
       const edgeMat = new THREE.MeshBasicMaterial({
         map: tex,
         color: 0xb89674,
         transparent: true,
-        opacity: 0.26 * lighting.rimLightIntensity,
-        alphaTest: 0.05,
+        opacity: 0.24 * lighting.rimLightIntensity,
+        depthWrite: false,
         side: THREE.DoubleSide,
       })
-      for (const dz of [-0.0026, -0.0052]) {
+      for (const dz of [-0.005, -0.0025]) {
         const slice = new THREE.Mesh(new THREE.PlaneGeometry(boxW, boxH), edgeMat)
         slice.position.z = dz
         layerGroup.add(slice)
       }
+
+      // 纸张实体正面（移除 alphaTest 硬裁剪，启用平滑 Alpha 混合 + 严格前后 renderOrder，彻底消除 3D 边缘锯齿）
+      const paperMat = new THREE.MeshBasicMaterial({
+        map: tex,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+      const frontMesh = new THREE.Mesh(new THREE.PlaneGeometry(boxW, boxH), paperMat)
+      layerGroup.add(frontMesh)
 
       pushLayerNode(layerGroup)
     }
@@ -386,7 +395,7 @@ export class LampPreviewEngine {
         new THREE.MeshBasicMaterial({
           map: makeTex(fgCanvas),
           transparent: true,
-          alphaTest: 0.03,
+          depthWrite: false,
           side: THREE.DoubleSide,
         }),
       )

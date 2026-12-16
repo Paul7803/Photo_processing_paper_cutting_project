@@ -26,6 +26,8 @@ export interface NormalizedPattern {
   originalDataUrl: string
   /** 归一化后的二值剪纸掩码（255 = 纸张实体，0 = 镂空透光）PNG Data URL */
   maskDataUrl: string
+  /** 矢量化平滑后的 SVG 掩码 Data URL（用于抗锯齿高分辨率纸雕渲染） */
+  svgDataUrl?: string
   /** 可选：原始 0/1 二值矩阵（行优先） */
   binaryMatrix?: number[][]
 }
@@ -59,6 +61,8 @@ export interface LampPaperLayer {
   depthIndex: number
   /** 该层的纸张掩码（白色/不透明为纸张实体，黑色/透明为镂空） */
   maskDataUrl: string
+  /** 可选：平滑矢量 SVG 掩码（优先用于无锯齿高分辨率纸雕渲染） */
+  svgDataUrl?: string
   /** 该层透光率/明度微调系数 (0.2 ~ 1.4) */
   translucency: number
   /** 该层是否启用显示 */

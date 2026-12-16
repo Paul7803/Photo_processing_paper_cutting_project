@@ -11,6 +11,7 @@
  */
 
 import type { Layer } from '../../types/project'
+import { vectorizeCanvasMaskSync } from '../graphics/MaskVectorizer'
 import type { NormalizedPattern, PatternInputFormat } from '../types'
 
 /** 通用输入描述符，支持后续注册自定义解析器 */
@@ -210,6 +211,12 @@ function normalizeImageElement(
 
   maskCtx.putImageData(maskData, 0, 0)
 
+  // 自动将像素级二值掩码转换为平滑矢量 SVG，消除位图边缘锯齿
+  const vectorized = vectorizeCanvasMaskSync(maskCanvas, {
+    traceMaxSide: 320,
+    simplifyEpsilon: 1.1,
+  })
+
   return {
     id: createId('pat'),
     name,
@@ -219,6 +226,7 @@ function normalizeImageElement(
     aspectRatio: width / height,
     originalDataUrl: overrideOriginalDataUrl ?? srcCanvas.toDataURL('image/png'),
     maskDataUrl: maskCanvas.toDataURL('image/png'),
+    svgDataUrl: vectorized.svgDataUrl,
   }
 }
 
@@ -255,6 +263,12 @@ function normalizeBinaryMatrix(matrix: number[][], name: string): NormalizedPatt
     }
   }
 
+  // 将 0/1 像素矩阵矢量化为平滑 SVG 轮廓（彻底消除块状阶梯锯齿）
+  const vectorized = vectorizeCanvasMaskSync(maskCanvas, {
+    traceMaxSide: Math.max(64, Math.min(320, Math.max(width, height))),
+    simplifyEpsilon: 1.25,
+  })
+
   return {
     id: createId('bin'),
     name,
@@ -264,6 +278,7 @@ function normalizeBinaryMatrix(matrix: number[][], name: string): NormalizedPatt
     aspectRatio: width / height,
     originalDataUrl: previewCanvas.toDataURL('image/png'),
     maskDataUrl: maskCanvas.toDataURL('image/png'),
+    svgDataUrl: vectorized.svgDataUrl,
     binaryMatrix: matrix,
   }
 }

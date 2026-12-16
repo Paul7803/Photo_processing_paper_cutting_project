@@ -163,6 +163,7 @@ export class StudioSceneEngine {
   private readonly clock = new THREE.Clock()
   private readonly resizeObserver: ResizeObserver
   private rafId = 0
+  private paused = false
   private disposed = false
 
   constructor(container: HTMLElement, callbacks: StudioEngineCallbacks = {}) {
@@ -509,6 +510,14 @@ export class StudioSceneEngine {
 
         this.animatedTiles.push({ player, texture: tex })
       }
+    }
+  }
+
+  /** 暂停/恢复主工作室渲染循环（打开纸雕灯制作弹窗时暂停背景 WebGL，大幅提升流畅度） */
+  setPaused(paused: boolean): void {
+    this.paused = paused
+    if (!paused) {
+      this.clock.getDelta() // 清空暂停期间累积的 dt，避免动画跳帧
     }
   }
 
@@ -1694,6 +1703,7 @@ export class StudioSceneEngine {
   private animate = (): void => {
     if (this.disposed) return
     this.rafId = requestAnimationFrame(this.animate)
+    if (this.paused) return
 
     const dt = Math.min(this.clock.getDelta(), 0.05)
     const t = this.clock.elapsedTime

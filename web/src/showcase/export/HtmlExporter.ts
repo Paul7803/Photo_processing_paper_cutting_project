@@ -76,7 +76,7 @@ export async function exportPaperCutLampHtml(lamp: PaperCutLamp): Promise<string
   for (let i = 0; i < visibleLayers.length; i++) {
     const l = visibleLayers[i]
     const lc = await renderPaperLayerCanvas(
-      l.maskDataUrl,
+      l.svgDataUrl ?? l.maskDataUrl,
       i,
       visibleLayers.length,
       lighting,

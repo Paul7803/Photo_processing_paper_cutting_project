@@ -37,6 +37,7 @@ import {
   exportPaperCutLampHtml,
 } from '../export/HtmlExporter'
 import { FRAME_FINISH_PALETTE } from '../graphics/LampCompositor'
+import { vectorizeMaskToSvg } from '../graphics/MaskVectorizer'
 import {
   buildPresetLampLayers,
   LAMP_PRESETS,
@@ -456,6 +457,48 @@ export function LampCreatorModal() {
     showToast('已保存纸雕灯 3D 高清预览图')
   }
 
+  const handleVectorizeAllLayers = async () => {
+    setSplitting(true)
+    try {
+      const vectorized = await Promise.all(
+        draft.layers.map(async (layer) => {
+          const res = await vectorizeMaskToSvg(layer.maskDataUrl, {
+            traceMaxSide: 320,
+            simplifyEpsilon: 1.15,
+          })
+          return { ...layer, svgDataUrl: res.svgDataUrl }
+        }),
+      )
+      setDraft((prev) => ({
+        ...prev,
+        layers: vectorized,
+        splitNote: `全部 ${vectorized.length} 层已通过 Marching Squares + 保角贝塞尔拟合转为平滑 SVG 矢量渲染`,
+      }))
+      showToast('已将所有纸层转换为平滑 SVG 矢量轮廓')
+    } catch {
+      showToast('SVG 矢量化处理失败')
+    } finally {
+      setSplitting(false)
+    }
+  }
+
+  const handleDownloadLayerSvg = async (layerIdx: number) => {
+    const layer = draft.layers[layerIdx]
+    if (!layer) return
+    const res = await vectorizeMaskToSvg(layer.maskDataUrl, {
+      traceMaxSide: 320,
+      simplifyEpsilon: 1.15,
+      fillColor: '#1a120e',
+      transparentBg: true,
+    })
+    downloadTextFile(
+      res.svg,
+      `${draft.name.trim() || '纸雕灯'}_L${layerIdx + 1}.svg`,
+      'image/svg+xml;charset=utf-8',
+    )
+    showToast(`已导出第 ${layerIdx + 1} 层平滑矢量切割 SVG`)
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-md sm:p-5">
       <input
@@ -759,35 +802,59 @@ export function LampCreatorModal() {
                     )}
                   </section>
 
-                  {/* 3. 分层清单与单层开关 */}
+                  {/* 3. 分层清单、SVG 矢量平滑与单层开关 */}
                   <section className="space-y-2 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
-                    <span className="block font-medium text-[#ffebd0]">剪纸图层栈（远 → 近）</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-[#ffebd0]">剪纸图层栈（远 → 近）</span>
+                      <button
+                        disabled={splitting}
+                        onClick={() => void handleVectorizeAllLayers()}
+                        className="rounded-md border border-[#f5b95b]/35 bg-[#f5b95b]/12 px-2 py-0.5 text-[10.5px] text-[#ffe1a6] transition hover:bg-[#f5b95b]/22 disabled:opacity-50"
+                        title="将所有像素掩码转换为平滑贝塞尔 SVG 轮廓以消除锯齿"
+                      >
+                        ✦ SVG 矢量抗锯齿
+                      </button>
+                    </div>
                     <div className="space-y-1.5">
                       {draft.layers.map((layer, idx) => (
                         <div
                           key={layer.id}
                           className="flex items-center justify-between gap-2 rounded-lg border border-[#ffe0c0]/10 bg-black/25 px-2.5 py-1.5"
                         >
-                          <div className="flex items-center gap-2">
-                            <span className="flex h-5 w-5 items-center justify-center rounded bg-white/10 text-[10px] font-semibold text-[#ffd79e]">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-white/10 text-[10px] font-semibold text-[#ffd79e]">
                               L{idx + 1}
                             </span>
-                            <span className="text-[11.5px] text-[#f5e7d5]">{layer.name}</span>
+                            <span className="truncate text-[11.5px] text-[#f5e7d5]">{layer.name}</span>
+                            {layer.svgDataUrl && (
+                              <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] text-emerald-300">
+                                SVG
+                              </span>
+                            )}
                           </div>
-                          <button
-                            onClick={() =>
-                              setDraft((prev) => ({
-                                ...prev,
-                                layers: prev.layers.map((l) =>
-                                  l.id === layer.id ? { ...l, visible: !l.visible } : l,
-                                ),
-                              }))
-                            }
-                            className="rounded p-1 text-[#e0cbb2]/75 hover:bg-white/10 hover:text-white"
-                            title={layer.visible ? '隐藏此层' : '显示此层'}
-                          >
-                            {layer.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5 opacity-45" />}
-                          </button>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              onClick={() => void handleDownloadLayerSvg(idx)}
+                              className="rounded px-1.5 py-0.5 text-[10px] text-[#e0cbb2]/75 hover:bg-white/10 hover:text-white"
+                              title="导出该层平滑矢量 SVG"
+                            >
+                              SVG
+                            </button>
+                            <button
+                              onClick={() =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  layers: prev.layers.map((l) =>
+                                    l.id === layer.id ? { ...l, visible: !l.visible } : l,
+                                  ),
+                                }))
+                              }
+                              className="rounded p-1 text-[#e0cbb2]/75 hover:bg-white/10 hover:text-white"
+                              title={layer.visible ? '隐藏此层' : '显示此层'}
+                            >
+                              {layer.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5 opacity-45" />}
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>

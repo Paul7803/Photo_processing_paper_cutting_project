@@ -631,13 +631,14 @@ export async function renderSoftShadowCanvas(
     src.ctx.drawImage(maskSource, 0, 0, width, height)
   }
   const sPx = src.ctx.getImageData(0, 0, width, height)
-  // 转为纯深暗带 Alpha 的剪影（白色掩码处为阴影，镂空处完全透明）
+  // 保留 8-bit 亚像素抗锯齿覆盖率，避免阴影边缘出现二值锯齿
+  const maxAlpha = clamp(shadowAlpha, 0, 0.95)
   for (let i = 0; i < width * height; i++) {
-    const on = sPx.data[i * 4] > 127
+    const cov = sPx.data[i * 4] / 255
     sPx.data[i * 4] = 8
     sPx.data[i * 4 + 1] = 4
     sPx.data[i * 4 + 2] = 10
-    sPx.data[i * 4 + 3] = on ? Math.round(clamp(shadowAlpha, 0, 0.95) * 255) : 0
+    sPx.data[i * 4 + 3] = Math.round(cov * maxAlpha * 255)
   }
   src.ctx.putImageData(sPx, 0, 0)
 
@@ -667,6 +668,8 @@ export async function renderPaperLayerCanvas(
   const { canvas, ctx } = makeOffscreenCanvas(width, height)
 
   const mCanvas = makeOffscreenCanvas(width, height)
+  mCanvas.ctx.imageSmoothingEnabled = true
+  mCanvas.ctx.imageSmoothingQuality = 'high'
   if (typeof maskSource === 'string') {
     const img = await loadHtmlImage(maskSource)
     mCanvas.ctx.drawImage(img, 0, 0, width, height)
@@ -731,9 +734,14 @@ export async function renderPaperLayerCanvas(
   const out = ctx.createImageData(width, height)
   const outPx = out.data
 
-  const isPaper = new Uint8Array(width * height)
+  // 关键抗锯齿升级：保留连续 0..1 亚像素覆盖率（来自 SVG 矢量光栅化或抗锯齿画布），彻底告别 1-bit 锯齿！
+  const cov = new Float32Array(width * height)
   for (let i = 0; i < width * height; i++) {
-    isPaper[i] = maskData[i * 4] > 127 ? 1 : 0
+    const p4 = i * 4
+    // 兼顾黑底白掩码与透明底 SVG 掩码
+    const lum = maskData[p4] / 255
+    const alpha = maskData[p4 + 3] / 255
+    cov[i] = lum * alpha
   }
 
   const fiberAmt = clamp(lighting.paperFiberStrength, 0, 1) * 0.22
@@ -748,21 +756,23 @@ export async function renderPaperLayerCanvas(
     const fy = y % fSize
     for (let x = 0; x < width; x++) {
       const i = y * width + x
-      if (!isPaper[i]) continue
+      const c = cov[i]
+      if (c <= 0.008) continue
 
-      // 判定激光切割边缘距离（1px = 切面亮缘，2px = 次边缘溢光）
-      const onEdge1 =
-        (x > 0 && !isPaper[i - 1]) ||
-        (x < width - 1 && !isPaper[i + 1]) ||
-        (y > 0 && !isPaper[i - width]) ||
-        (y < height - 1 && !isPaper[i + width])
-
-      const onEdge2 =
-        !onEdge1 &&
-        ((x > 1 && !isPaper[i - 2]) ||
-          (x < width - 2 && !isPaper[i + 2]) ||
-          (y > 1 && !isPaper[i - width * 2]) ||
-          (y < height - 2 && !isPaper[i + width * 2]))
+      // 连续抗锯齿边缘梯度检测：计算 4 邻域最小覆盖率，平滑过渡激光切面高光，绝无阶梯锯齿
+      const nMin1 = Math.min(
+        x > 0 ? cov[i - 1] : 1,
+        x < width - 1 ? cov[i + 1] : 1,
+        y > 0 ? cov[i - width] : 1,
+        y < height - 1 ? cov[i + width] : 1,
+      )
+      const nMin2 = Math.min(
+        x > 1 ? cov[i - 2] : 1,
+        x < width - 2 ? cov[i + 2] : 1,
+        y > 1 ? cov[i - width * 2] : 1,
+        y < height - 2 ? cov[i + width * 2] : 1,
+      )
+      const edgeProx = clamp((1 - nMin1) * 0.72 + (1 - nMin2) * 0.28, 0, 1)
 
       // 采样当前坐标正后方的真实背光散射 RGB
       const p4 = i * 4
@@ -789,9 +799,9 @@ export async function renderPaperLayerCanvas(
       let g = (sg * paperG * tG * expScale + cavityG) * fiberMod
       let b = (sb * paperB * tB * expScale + cavityB) * fiberMod
 
-      // 细腻柔和的激光切面微高光（严格贴合背光色相，无生硬粉笔白边）
-      if ((onEdge1 || onEdge2) && rimStrength > 0.03) {
-        const edgeW = (onEdge1 ? 0.44 : 0.18) * clamp(rimStrength, 0, 0.85)
+      // 细腻柔和的激光切面微高光（按连续覆盖率梯度平滑融合）
+      if (edgeProx > 0.02 && rimStrength > 0.03) {
+        const edgeW = edgeProx * 0.44 * clamp(rimStrength, 0, 0.85)
         const rimR = clamp(sr * 1.12 + 16, 0, 255)
         const rimG = clamp(sg * 1.08 + 12, 0, 255)
         const rimB = clamp(sb * 1.04 + 8, 0, 255)
@@ -803,7 +813,7 @@ export async function renderPaperLayerCanvas(
       outPx[p4] = clamp(Math.round(r), 0, 255)
       outPx[p4 + 1] = clamp(Math.round(g), 0, 255)
       outPx[p4 + 2] = clamp(Math.round(b), 0, 255)
-      outPx[p4 + 3] = clamp(Math.round(opacity * 255), 0, 255)
+      outPx[p4 + 3] = clamp(Math.round(opacity * c * 255), 0, 255)
     }
   }
 
@@ -862,7 +872,7 @@ export async function composeLampFrontCanvas(
     }
 
     const layerCanvas = await renderPaperLayerCanvas(
-      layer.maskDataUrl,
+      layer.svgDataUrl ?? layer.maskDataUrl,
       idx,
       total,
       lighting,

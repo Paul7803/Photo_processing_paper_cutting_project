@@ -40,6 +40,7 @@ export function ShowcaseStage() {
   const exhibitions = useShowcaseStore((s) => s.exhibitions)
   const selectedExhibitionId = useShowcaseStore((s) => s.selectedExhibitionId)
   const animations = useShowcaseStore((s) => s.animations)
+  const lampCreatorOpen = useShowcaseStore((s) => s.lampCreatorOpen)
   const doorModalOpen = useShowcaseStore((s) => s.doorModalOpen)
   const screenshotDataUrl = useShowcaseStore((s) => s.screenshotDataUrl)
   const immersive = useShowcaseStore((s) => s.immersive)
@@ -80,6 +81,11 @@ export function ShowcaseStage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // 打开纸雕灯独立 3D 工坊弹窗时暂停背景工作室渲染，避免双 WebGL 抢占主线程
+  useEffect(() => {
+    engineRef.current?.setPaused(lampCreatorOpen)
+  }, [lampCreatorOpen])
 
   // 同步 24 小时时间系统到 3D 场景
   useEffect(() => {

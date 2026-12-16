@@ -12,6 +12,7 @@
  */
 
 import { api } from '../../api/client'
+import { vectorizeCanvasMaskSync, vectorizeMaskToSvg } from '../graphics/MaskVectorizer'
 import type { LampLayerMode, LampPaperLayer, NormalizedPattern } from '../types'
 import { loadHtmlImage } from './PatternInputAdapter'
 
@@ -120,8 +121,10 @@ export class LayerSplitterService {
     const { pattern, mode, depthMapDataUrl, preferBackend = true } = options
     const targetCount = mode === 'single' ? 1 : Math.max(2, Math.min(5, options.layerCount ?? 3))
 
-    // 单层纸雕灯：直接返回 1 层完整剪纸掩码
+    // 单层纸雕灯：优先沿用平滑矢量 SVG 掩码，若缺失则现场转换
     if (mode === 'single') {
+      const svgDataUrl =
+        pattern.svgDataUrl ?? (await vectorizeMaskToSvg(pattern.maskDataUrl)).svgDataUrl
       return {
         layers: [
           {
@@ -129,31 +132,39 @@ export class LayerSplitterService {
             name: pickLayerLabel(0, 1),
             depthIndex: 0,
             maskDataUrl: pattern.maskDataUrl,
+            svgDataUrl,
             translucency: 0.9,
             visible: true,
           },
         ],
         backendUsed: false,
-        note: '单层纸雕模式：保留完整剪纸主轮廓与镂空细节',
+        note: '单层纸雕模式：已转换为平滑矢量 SVG 轮廓渲染',
       }
     }
 
-    // 优先尝试后端分层算法接口（仅在后端已真正实现时采用，占位实现则使用更美观的本地多层构图算法）
+    // 优先尝试后端分层算法接口（仅在后端已真正实现时采用，并自动转为平滑矢量 SVG）
     if (preferBackend && !depthMapDataUrl) {
       try {
         const res = await api.splitLayers(pattern.maskDataUrl, targetCount)
         if (!res.stubbed && res.layers.length >= 2) {
+          const vectorizedLayers = await Promise.all(
+            res.layers.map(async (l, idx) => {
+              const vec = await vectorizeMaskToSvg(l.maskDataUrl)
+              return {
+                id: l.layerId || `lamp_layer_${idx}`,
+                name: l.name || pickLayerLabel(idx, res.layers.length),
+                depthIndex: idx,
+                maskDataUrl: l.maskDataUrl,
+                svgDataUrl: vec.svgDataUrl,
+                translucency: 1 - (idx / Math.max(1, res.layers.length - 1)) * 0.55,
+                visible: true,
+              }
+            }),
+          )
           return {
-            layers: res.layers.map((l, idx) => ({
-              id: l.layerId || `lamp_layer_${idx}`,
-              name: l.name || pickLayerLabel(idx, res.layers.length),
-              depthIndex: idx,
-              maskDataUrl: l.maskDataUrl,
-              translucency: 1 - (idx / Math.max(1, res.layers.length - 1)) * 0.55,
-              visible: true,
-            })),
+            layers: vectorizedLayers,
             backendUsed: true,
-            note: res.note || `已调用后端算法拆分为 ${res.layers.length} 层`,
+            note: `${res.note || `已调用后端算法拆分为 ${res.layers.length} 层`} · 已矢量 SVG 抗锯齿平滑`,
           }
         }
       } catch {
@@ -248,11 +259,17 @@ export class LayerSplitterService {
       }
 
       lctx.putImageData(out, 0, 0)
+      // 关键优化：对每个像素阈值切片执行 Marching Squares + 保角贝塞尔 SVG 矢量化，彻底消除像素阶梯锯齿
+      const vec = vectorizeCanvasMaskSync(lc, {
+        traceMaxSide: 300,
+        simplifyEpsilon: 1.2,
+      })
       layers.push({
         id: `lamp_layer_${k}`,
         name: pickLayerLabel(k, count),
         depthIndex: k,
         maskDataUrl: lc.toDataURL('image/png'),
+        svgDataUrl: vec.svgDataUrl,
         translucency: Number((1.05 - t * 0.55).toFixed(2)),
         visible: true,
       })
@@ -264,9 +281,9 @@ export class LayerSplitterService {
       note:
         mode === 'depth'
           ? depthMapDataUrl
-            ? `已按自定义深度图拆分为 ${count} 层（后端接口已预留）`
-            : `已按景深估计拆分为 ${count} 层（待接入后端深度算法后自动切换）`
-          : `已按自适应明暗结构拆分为 ${count} 层（待接入后端分层算法后自动切换）`,
+            ? `已按自定义深度图拆分为 ${count} 层并完成 SVG 矢量平滑`
+            : `已按景深估计拆分为 ${count} 层并完成 SVG 矢量平滑（待接入后端深度算法）`
+          : `已按自适应明暗结构拆分为 ${count} 层并完成 SVG 矢量平滑（待接入后端分层算法）`,
     }
   }
 }
