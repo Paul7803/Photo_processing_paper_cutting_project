@@ -347,12 +347,12 @@ export class LampPreviewEngine {
       const frontMesh = new THREE.Mesh(new THREE.PlaneGeometry(boxW, boxH), paperMat)
       layerGroup.add(frontMesh)
 
-      // 纸张微厚度背面切边（2 层微距叠加，侧看呈现真实特种卡纸厚度）
+      // 纸张微厚度背面切边（暖琥珀暗切边，侧看显纸张厚度且不产生生硬白描边）
       const edgeMat = new THREE.MeshBasicMaterial({
         map: tex,
-        color: 0xffe4be,
+        color: 0xb89674,
         transparent: true,
-        opacity: 0.42 * lighting.rimLightIntensity,
+        opacity: 0.26 * lighting.rimLightIntensity,
         alphaTest: 0.05,
         side: THREE.DoubleSide,
       })
@@ -497,21 +497,21 @@ export class LampPreviewEngine {
     const floorY = -boxH / 2 - barThick - 0.004
     const wallZ = -boxDepth * 0.5 - 0.42
 
-    // 暗哑展墙
+    // 暗哑展墙（略提亮底色以便凸显曜石黑/胡桃棕精装外框的立体轮廓）
     const wall = new THREE.Mesh(
       new THREE.PlaneGeometry(8.5, 5.5),
-      new THREE.MeshStandardMaterial({ color: 0x16141a, roughness: 0.92 }),
+      new THREE.MeshStandardMaterial({ color: 0x26242d, roughness: 0.9 }),
     )
     wall.position.set(0, 0.5, wallZ)
     this.backdropGroup.add(wall)
 
-    // 墙面随灯光色温柔和晕开的背光光晕
+    // 墙面随灯光色温柔和晕开的背光光晕（呼应图3四周柔美紫金墙面溢光）
     const halo = new THREE.Mesh(
-      new THREE.PlaneGeometry(boxW * 2.55, boxH * 2.35),
+      new THREE.PlaneGeometry(boxW * 3.1, boxH * 2.8),
       new THREE.MeshBasicMaterial({
         map: createWallHaloTexture(lighting),
         transparent: true,
-        opacity: Math.min(0.65, 0.4 * lighting.areaIntensity),
+        opacity: Math.min(0.88, 0.62 * lighting.areaIntensity),
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       }),
@@ -522,7 +522,7 @@ export class LampPreviewEngine {
     // 柔和微反光展台桌面
     const table = new THREE.Mesh(
       new THREE.PlaneGeometry(8.5, 4.2),
-      new THREE.MeshStandardMaterial({ color: 0x151214, roughness: 0.42, metalness: 0.08 }),
+      new THREE.MeshStandardMaterial({ color: 0x222026, roughness: 0.36, metalness: 0.1 }),
     )
     table.rotation.x = -Math.PI / 2
     table.position.set(0, floorY, 0.9)

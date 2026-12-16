@@ -131,63 +131,61 @@ export function renderBackplateCanvas(
       ctx.fillRect(0, 0, width, height)
     }
 
-    // 柔和内腔发光提亮（模拟真实灯箱中下部的柔光均光板）
+    // 柔和内腔发光提亮（保留高饱和色彩，不泛灰发白）
     const diffuse = ctx.createRadialGradient(
       width * 0.5,
-      height * 0.54,
-      Math.min(width, height) * 0.05,
+      height * 0.58,
+      Math.min(width, height) * 0.04,
       width * 0.5,
-      height * 0.54,
-      Math.max(width, height) * 0.74,
+      height * 0.58,
+      Math.max(width, height) * 0.72,
     )
-    diffuse.addColorStop(0, `rgba(255, 246, 218, ${clamp(0.36 * lighting.scatterStrength, 0, 0.58)})`)
-    diffuse.addColorStop(0.65, `rgba(255, 224, 170, ${clamp(0.1 * lighting.scatterStrength, 0, 0.22)})`)
-    diffuse.addColorStop(1, 'rgba(0, 0, 0, 0.24)')
+    diffuse.addColorStop(0, `rgba(255, 224, 130, ${clamp(0.22 * lighting.scatterStrength, 0, 0.34)})`)
+    diffuse.addColorStop(0.55, 'rgba(255, 196, 92, 0.05)')
+    diffuse.addColorStop(1, 'rgba(8, 4, 16, 0.32)')
     ctx.fillStyle = diffuse
     ctx.fillRect(0, 0, width, height)
     ctx.restore()
   }
 
-  // 2. 点光源（太阳 / 月亮，可与面光源共存）
+  // 2. 点光源（太阳 / 月亮，可与面光源共存，紧凑亮核 + 饱和色彩晕散，避免整幅泛白）
   if (lighting.pointKind !== 'none') {
     const px = clamp(lighting.pointX, 0.06, 0.94) * width
     const py = clamp(lighting.pointY, 0.06, 0.94) * height
     const minSide = Math.min(width, height)
-    const coreR = minSide * clamp(lighting.pointRadius * 0.42, 0.035, 0.17)
-    const scatterR = minSide * clamp(lighting.pointRadius * 2.75 * (0.62 + lighting.scatterStrength * 0.52), 0.2, 0.98)
+    const coreR = minSide * clamp(lighting.pointRadius * 0.36, 0.03, 0.14)
+    const scatterR = minSide * clamp(lighting.pointRadius * 1.95 * (0.62 + lighting.scatterStrength * 0.44), 0.16, 0.72)
     const ptInt = clamp(
       lighting.pointIntensity * ambientScale * (lighting.mode === 'interlayer' ? 0.55 : 1),
       0.1,
-      2.0,
+      1.8,
     )
     const [pr, pg, pb] =
-      lighting.pointKind === 'moon' ? [220, 236, 255] : hexToRgb(lighting.pointColor)
+      lighting.pointKind === 'moon' ? [168, 206, 255] : [255, 198, 66]
 
     ctx.save()
     ctx.globalCompositeOperation = 'screen'
-    const halo = ctx.createRadialGradient(px, py, coreR * 0.35, px, py, scatterR)
-    halo.addColorStop(0, `rgba(255, 255, 248, ${clamp(0.95 * ptInt, 0, 1)})`)
-    halo.addColorStop(0.22, `rgba(${pr}, ${pg}, ${pb}, ${clamp(0.76 * ptInt, 0, 1)})`)
-    halo.addColorStop(0.56, `rgba(${pr}, ${pg}, ${pb}, ${clamp(0.28 * ptInt * lighting.scatterStrength, 0, 0.72)})`)
+    const halo = ctx.createRadialGradient(px, py, coreR * 0.2, px, py, scatterR)
+    halo.addColorStop(0, `rgba(255, 248, 212, ${clamp(0.82 * ptInt, 0, 0.92)})`)
+    halo.addColorStop(0.24, `rgba(${pr}, ${pg}, ${pb}, ${clamp(0.62 * ptInt, 0, 0.8)})`)
+    halo.addColorStop(0.58, `rgba(${pr}, ${pg}, ${pb}, ${clamp(0.2 * ptInt * lighting.scatterStrength, 0, 0.45)})`)
     halo.addColorStop(1, `rgba(${pr}, ${pg}, ${pb}, 0)`)
     ctx.fillStyle = halo
     ctx.fillRect(0, 0, width, height)
 
-    const disc = ctx.createRadialGradient(px, py, 0, px, py, coreR * 1.15)
+    const disc = ctx.createRadialGradient(px, py, 0, px, py, coreR)
     if (lighting.pointKind === 'moon') {
-      disc.addColorStop(0, '#ffffff')
-      disc.addColorStop(0.75, '#eaf4ff')
-      disc.addColorStop(0.96, 'rgba(210, 232, 255, 0.85)')
-      disc.addColorStop(1, 'rgba(210, 232, 255, 0)')
+      disc.addColorStop(0, '#f4f9ff')
+      disc.addColorStop(0.7, '#cfe4ff')
+      disc.addColorStop(1, 'rgba(168, 206, 255, 0)')
     } else {
-      disc.addColorStop(0, '#fffff5')
-      disc.addColorStop(0.62, '#fff1be')
-      disc.addColorStop(0.92, `rgba(${pr}, ${pg}, ${pb}, 0.85)`)
-      disc.addColorStop(1, `rgba(${pr}, ${pg}, ${pb}, 0)`)
+      disc.addColorStop(0, '#fffce6')
+      disc.addColorStop(0.55, '#ffe184')
+      disc.addColorStop(1, 'rgba(255, 190, 56, 0)')
     }
     ctx.fillStyle = disc
     ctx.beginPath()
-    ctx.arc(px, py, coreR * 1.15, 0, Math.PI * 2)
+    ctx.arc(px, py, coreR, 0, Math.PI * 2)
     ctx.fill()
     ctx.restore()
   }
@@ -722,11 +720,12 @@ export async function renderPaperLayerCanvas(
       rimStrength = 0.78 * scatterFall * lighting.rimLightIntensity
     }
   } else {
-    // 标准背板模式：Beer-Lambert 指数透光衰减（远景 ~0.84，中景 ~0.46，近景 ~0.10）
-    const baseT = Math.pow(0.115, Math.pow(normDepth, curve)) * 0.9
-    transmittance = clamp(baseT * clamp(layerTranslucency, 0.65, 1.28), 0.06, 0.92)
-    opacity = clamp(lerp(0.84, 0.99, Math.pow(normDepth, 0.75)), 0.76, 0.995)
-    rimStrength = clamp(lerp(0.45, 0.92, normDepth) * lighting.rimLightIntensity, 0, 1.4)
+    // 标准背板模式：Beer-Lambert 指数透光衰减（远景 ~0.82，中景 ~0.44，近景 ~0.09）
+    const baseT = Math.pow(0.095, Math.pow(normDepth, curve)) * 0.88
+    transmittance = clamp(baseT * clamp(layerTranslucency, 0.65, 1.28), 0.05, 0.88)
+    opacity = clamp(lerp(0.86, 0.995, Math.pow(normDepth, 0.72)), 0.8, 0.995)
+    // 柔克制的自然切面微高光（远中景细腻柔和，最前景仅微弱包边，绝不出现生硬白线描边）
+    rimStrength = clamp(lerp(0.46, 0.24, normDepth) * lighting.rimLightIntensity, 0, 0.7)
   }
 
   const out = ctx.createImageData(width, height)
@@ -775,24 +774,30 @@ export async function renderPaperLayerCanvas(
       const fIdx = (fy * fSize + (x % fSize)) * 4
       const fiberMod = 1 + ((fiberData[fIdx] - 128) / 128) * fiberAmt
 
-      // 物理透射主色 + 极微弱内腔环境底光（避免最前景死黑成色块）
-      const cavityR = 14 + lr * 0.05
-      const cavityG = 10 + lg * 0.045
-      const cavityB = 13 + lb * 0.055
+      // 物理透射主色（保留背光宝石般的高饱和紫/金色彩层次 + 极微弱内腔底光）
+      const lum = (lr + lg + lb) / 3
+      const satBoost = 1.24
+      const sr = clamp(lum + (lr - lum) * satBoost, 0, 255)
+      const sg = clamp(lum + (lg - lum) * satBoost, 0, 255)
+      const sb = clamp(lum + (lb - lum) * satBoost, 0, 255)
 
-      let r = (lr * paperR * tR * expScale + cavityR) * fiberMod
-      let g = (lg * paperG * tG * expScale + cavityG) * fiberMod
-      let b = (lb * paperB * tB * expScale + cavityB) * fiberMod
+      const cavityR = 11 + sr * 0.045
+      const cavityG = 8 + sg * 0.04
+      const cavityB = 12 + sb * 0.05
 
-      // 激光切面高光与背光绕射溢光（色彩忠实源自当地背光并向暖白提亮）
+      let r = (sr * paperR * tR * expScale + cavityR) * fiberMod
+      let g = (sg * paperG * tG * expScale + cavityG) * fiberMod
+      let b = (sb * paperB * tB * expScale + cavityB) * fiberMod
+
+      // 细腻柔和的激光切面微高光（严格贴合背光色相，无生硬粉笔白边）
       if ((onEdge1 || onEdge2) && rimStrength > 0.03) {
-        const edgeW = (onEdge1 ? 0.72 : 0.32) * clamp(rimStrength, 0, 1.35)
-        const rimR = clamp(lr * 1.18 + 42, 0, 255)
-        const rimG = clamp(lg * 1.14 + 34, 0, 255)
-        const rimB = clamp(lb * 1.08 + 24, 0, 255)
-        r = lerp(r, rimR, clamp(edgeW, 0, 0.88))
-        g = lerp(g, rimG, clamp(edgeW, 0, 0.88))
-        b = lerp(b, rimB, clamp(edgeW, 0, 0.85))
+        const edgeW = (onEdge1 ? 0.44 : 0.18) * clamp(rimStrength, 0, 0.85)
+        const rimR = clamp(sr * 1.12 + 16, 0, 255)
+        const rimG = clamp(sg * 1.08 + 12, 0, 255)
+        const rimB = clamp(sb * 1.04 + 8, 0, 255)
+        r = lerp(r, rimR, clamp(edgeW, 0, 0.48))
+        g = lerp(g, rimG, clamp(edgeW, 0, 0.48))
+        b = lerp(b, rimB, clamp(edgeW, 0, 0.46))
       }
 
       outPx[p4] = clamp(Math.round(r), 0, 255)
