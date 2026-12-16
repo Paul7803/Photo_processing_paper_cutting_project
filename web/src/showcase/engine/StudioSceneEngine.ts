@@ -1,0 +1,1586 @@
+/**
+ * 中式剪纸工作室 3D 场景主引擎（StudioSceneEngine）。
+ *
+ * 参考概念版 `paper-cut-studio.offline.html` 与参考渲染图的氛围质感，
+ * 以高内聚、低耦合的面向对象结构构建可交互的中式非遗工作坊：
+ *
+ * 空间三大核心功能区 + 预留拓展区：
+ * 1. 【纸雕灯工作台（Workbench）】：中央原木大桌，动态陈列所有已保存的纸雕灯（「做了几个就摆几个」），
+ *    每盏灯按真实长宽比、相框材质与多层次光影渲染，并随 24 小时天色平滑自适应亮度；
+ * 2. 【窗花剪纸展览墙（Gallery）】：右侧双软木展板 + 黄铜轨道射灯，每件作品框体严格按原图比例自适应，
+ *    射灯照度昼夜平稳充足且严格收敛于展墙，绝不破坏纸雕灯的黑夜光影氛围；
+ * 3. 【剪纸动起来展板（Animate）】：左侧后墙中式素绫动态展板，自适应排版展示所有 `.gif` 动态剪纸，
+ *    通过 `GifFramePlayer` 在 3D 空间内实时播放；
+ * 4. 【门外空间入口（Door）】：后墙右侧实木门与黄铜壁灯，点击触发预留扩展钩子，供后续开发门外空间。
+ */
+
+import * as THREE from 'three'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { GifFramePlayer } from '../graphics/GifFramePlayer'
+import { composeLampFrontCanvas, FRAME_FINISH_PALETTE } from '../graphics/LampCompositor'
+import { renderPaperCutMotifDataUrl } from '../graphics/PaperCutPresets'
+import {
+  createBambooLeafTexture,
+  createCorkTextures,
+  createCuttingMatTexture,
+  createDaySkyBackdropTexture,
+  createNightSkyBackdropTexture,
+  createPlasterTextures,
+  createRugTextures,
+  createSeededRandom,
+  createSilkBoardTextures,
+  createSoftCircleTexture,
+  createSunRayTexture,
+  createWickerTexture,
+  createWindowGlazeTexture,
+  createWoodTextures,
+} from '../graphics/ProceduralTextures'
+import { loadHtmlImage } from '../input/PatternInputAdapter'
+import type {
+  AnimatedCutItem,
+  ExhibitionArtwork,
+  PaperCutLamp,
+  StudioZone,
+} from '../types'
+import { evaluateStudioLighting, type LightingSnapshot } from './DayNightController'
+
+export interface StudioEngineCallbacks {
+  onZoneFocus?: (zone: StudioZone) => void
+  onLampClick?: (lampId: string) => void
+  onDoorClick?: () => void
+  onTimeAutoAdvance?: (nextMinutes: number) => void
+  onReady?: () => void
+}
+
+interface CameraPreset {
+  pos: THREE.Vector3
+  target: THREE.Vector3
+}
+
+interface PlacedLampRuntime {
+  id: string
+  group: THREE.Group
+  frontMat: THREE.MeshStandardMaterial
+  pointLight: THREE.PointLight
+  baseLightIntensity: number
+  phase: number
+}
+
+interface AnimatedTileRuntime {
+  player: GifFramePlayer
+  texture: THREE.CanvasTexture
+}
+
+/** 工作室五大视角预设 */
+const CAMERA_PRESETS: Record<StudioZone, CameraPreset> = {
+  overview: { pos: new THREE.Vector3(-0.56, 1.56, 3.74), target: new THREE.Vector3(0.2, 1.38, -1.65) },
+  workbench: { pos: new THREE.Vector3(-0.74, 1.44, 1.24), target: new THREE.Vector3(-0.62, 0.92, -0.35) },
+  gallery: { pos: new THREE.Vector3(0.88, 1.66, 0.45), target: new THREE.Vector3(3.75, 1.66, -0.15) },
+  animate: { pos: new THREE.Vector3(-1.32, 1.66, -0.58), target: new THREE.Vector3(-3.75, 1.66, -1.18) },
+  door: { pos: new THREE.Vector3(1.55, 1.48, -0.15), target: new THREE.Vector3(2.02, 1.32, -2.55) },
+}
+
+const ROOM_W = 7.6
+const ROOM_D = 7.4
+const ROOM_H = 3.3
+const BACK_Z = -2.6
+const FRONT_Z = 4.8
+const LEFT_X = -3.8
+const RIGHT_X = 3.8
+const TABLE_Y = 0.78
+
+export class StudioSceneEngine {
+  private readonly container: HTMLElement
+  private readonly callbacks: StudioEngineCallbacks
+  private readonly renderer: THREE.WebGLRenderer
+  private readonly scene: THREE.Scene
+  private readonly camera: THREE.PerspectiveCamera
+  private readonly controls: OrbitControls
+
+  // 核心区域分组（用于射线点击聚焦与动态内容更新）
+  private readonly roomGroup = new THREE.Group()
+  private readonly workbenchGroup = new THREE.Group()
+  private readonly placedLampsGroup = new THREE.Group()
+  private readonly galleryGroup = new THREE.Group()
+  private readonly galleryDynamicGroup = new THREE.Group()
+  private readonly animateBoardGroup = new THREE.Group()
+  private readonly animateDynamicGroup = new THREE.Group()
+  private readonly doorGroup = new THREE.Group()
+
+  // 共享材质（供动态相框与模型复用）
+  private readonly darkWalnutMat: THREE.MeshStandardMaterial
+  private readonly ebonyMat: THREE.MeshStandardMaterial
+  private readonly brassMat: THREE.MeshStandardMaterial
+
+  // 动态光影与环境引用
+  private hemiLight!: THREE.HemisphereLight
+  private sunLight!: THREE.DirectionalLight
+  private windowFillLight!: THREE.PointLight
+  private ceilingBounce!: THREE.PointLight
+  private deskSpot!: THREE.SpotLight
+  private deskShadeMat!: THREE.MeshStandardMaterial
+  private sconceLight!: THREE.PointLight
+  private sconceBulbMat!: THREE.MeshStandardMaterial
+  private gallerySpotLights: THREE.SpotLight[] = []
+  private daySkyMat!: THREE.MeshBasicMaterial
+  private nightSkyMat!: THREE.MeshBasicMaterial
+  private windowGlassMat!: THREE.MeshBasicMaterial
+  private sunRayMat!: THREE.MeshBasicMaterial
+  private dustMat!: THREE.PointsMaterial
+  private dustGeo!: THREE.BufferGeometry
+  private dustPhases!: Float32Array
+  private bambooStalks: THREE.Group[] = []
+
+  // 动态展品运行时
+  private placedLamps: PlacedLampRuntime[] = []
+  private animatedTiles: AnimatedTileRuntime[] = []
+  private lampsBuildVersion = 0
+  private galleryBuildVersion = 0
+
+  // 相机平滑过渡与时间状态
+  private camLerp: {
+    startPos: THREE.Vector3
+    endPos: THREE.Vector3
+    startTarget: THREE.Vector3
+    endTarget: THREE.Vector3
+    t: number
+  } | null = null
+
+  private timeEnabled = true
+  private timeAutoCycle = false
+  private currentMinutes = 6 * 60 + 38
+  private minutesPerSecond = 24
+  private lastSnapshot: LightingSnapshot
+
+  private readonly raycaster = new THREE.Raycaster()
+  private readonly pointerDown = new THREE.Vector2()
+  private readonly clock = new THREE.Clock()
+  private readonly resizeObserver: ResizeObserver
+  private rafId = 0
+  private disposed = false
+
+  constructor(container: HTMLElement, callbacks: StudioEngineCallbacks = {}) {
+    this.container = container
+    this.callbacks = callbacks
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: true,
+    })
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight)
+    this.renderer.shadowMap.enabled = true
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping
+    this.renderer.toneMappingExposure = 1.12
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace
+    container.appendChild(this.renderer.domElement)
+
+    this.scene = new THREE.Scene()
+    this.scene.background = new THREE.Color(0x201610)
+    this.scene.fog = new THREE.FogExp2(0x261b14, 0.02)
+
+    const w = container.clientWidth || window.innerWidth
+    const h = Math.max(container.clientHeight || window.innerHeight, 1)
+    this.camera = new THREE.PerspectiveCamera(53, w / h, 0.08, 60)
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement)
+    this.controls.enableDamping = true
+    this.controls.dampingFactor = 0.068
+    this.controls.maxDistance = 6.8
+    this.controls.minDistance = 0.72
+    this.controls.maxPolarAngle = Math.PI * 0.56
+    this.controls.minPolarAngle = Math.PI * 0.22
+
+    this.camera.position.copy(CAMERA_PRESETS.overview.pos)
+    this.controls.target.copy(CAMERA_PRESETS.overview.target)
+    this.controls.update()
+    this.controls.addEventListener('start', () => {
+      this.camLerp = null
+    })
+
+    // 初始化复用材质
+    const walnutTex = createWoodTextures(
+      { base: '#754d32', dark: 'rgba(28, 14, 6, 0.34)', light: 'rgba(182, 130, 84, 0.18)' },
+      44,
+      true,
+    )
+    this.darkWalnutMat = new THREE.MeshStandardMaterial({
+      map: walnutTex.map,
+      bumpMap: walnutTex.bumpMap,
+      bumpScale: 0.012,
+      roughness: 0.54,
+      metalness: 0.04,
+    })
+    this.ebonyMat = new THREE.MeshStandardMaterial({
+      color: 0x201d1b,
+      roughness: 0.45,
+      metalness: 0.08,
+    })
+    this.brassMat = new THREE.MeshStandardMaterial({
+      color: 0xd4aa60,
+      roughness: 0.3,
+      metalness: 0.85,
+    })
+
+    this.scene.add(this.roomGroup)
+
+    // 搭设中式工作坊全套建筑与陈设
+    this.buildRoomShell()
+    this.buildLatticeWindowAndBambooCourtyard()
+    this.buildWoodenDoorAndSconce()
+    this.buildWorkbenchAndCraftProps()
+    this.buildLeftShelfAndAnimatedBoard()
+    this.buildRightExhibitionWall()
+    this.buildAtmosphereSunRaysAndDust()
+    this.buildLightingRig()
+
+    this.lastSnapshot = evaluateStudioLighting(this.currentMinutes, this.timeEnabled)
+    this.applyLightingSnapshot(this.lastSnapshot)
+
+    this.bindPointerEvents()
+    this.resizeObserver = new ResizeObserver(() => this.handleResize())
+    this.resizeObserver.observe(container)
+
+    // 首帧渲染完成即通知就绪
+    this.renderer.render(this.scene, this.camera)
+    requestAnimationFrame(() => this.callbacks.onReady?.())
+    this.animate()
+  }
+
+  /* ==========================================================================
+   * 公开控制接口
+   * ========================================================================== */
+
+  /** 平滑飞行切换至指定功能区视角 */
+  focusZone(zone: StudioZone): void {
+    const preset = CAMERA_PRESETS[zone] ?? CAMERA_PRESETS.overview
+    this.camLerp = {
+      startPos: this.camera.position.clone(),
+      endPos: preset.pos.clone(),
+      startTarget: this.controls.target.clone(),
+      endTarget: preset.target.clone(),
+      t: 0,
+    }
+  }
+
+  /** 同步 24 小时时间系统配置 */
+  setTimeState(enabled: boolean, autoCycle: boolean, minutes: number, minutesPerSecond: number): void {
+    this.timeEnabled = enabled
+    this.timeAutoCycle = autoCycle
+    this.currentMinutes = ((minutes % 1440) + 1440) % 1440
+    this.minutesPerSecond = minutesPerSecond
+    this.lastSnapshot = evaluateStudioLighting(this.currentMinutes, this.timeEnabled)
+    this.applyLightingSnapshot(this.lastSnapshot)
+  }
+
+  /** 同步工作台纸雕灯陈列（「做了几个就摆几个」，每盏真实按比例与光影建模） */
+  async syncLamps(lamps: PaperCutLamp[]): Promise<void> {
+    const version = ++this.lampsBuildVersion
+
+    // 预先异步合成每盏灯的光学前视图贴图
+    const rendered = await Promise.all(
+      lamps.map(async (lamp) => ({
+        lamp,
+        canvas: await composeLampFrontCanvas(lamp, 420, 1.0),
+      })),
+    )
+
+    if (this.disposed || version !== this.lampsBuildVersion) return
+
+    this.clearObject3D(this.placedLampsGroup)
+    this.placedLamps = []
+
+    const count = rendered.length
+    if (count === 0) return
+
+    // 在工作台上优雅排布 1 ~ N 盏纸雕灯（避开右侧台灯，错落有致）
+    const slotPresets: Array<{ x: number; z: number; rotY: number }> = [
+      { x: -0.9, z: 0.04, rotY: 0.24 },
+      { x: -0.45, z: -0.22, rotY: 0.08 },
+      { x: 0.08, z: -0.24, rotY: -0.06 },
+      { x: -0.96, z: -0.25, rotY: 0.34 },
+      { x: 0.48, z: -0.22, rotY: -0.22 },
+      { x: -0.24, z: 0.16, rotY: 0.05 },
+    ]
+
+    rendered.forEach(({ lamp, canvas }, idx) => {
+      const slot =
+        slotPresets[idx] ?? {
+          x: -0.95 + ((idx % 5) * 0.44),
+          z: -0.26 + Math.floor(idx / 5) * 0.24,
+          rotY: (idx % 2 === 0 ? 1 : -1) * 0.14,
+        }
+
+      const ratio = Math.max(0.5, Math.min(2.0, lamp.aspectRatio || 1))
+      const maxDim = count > 3 ? 0.31 : 0.37
+      const w = ratio >= 1 ? maxDim : maxDim * ratio
+      const h = ratio >= 1 ? maxDim / ratio : maxDim
+      const d = 0.095
+      const bar = 0.022
+
+      const lampGroup = new THREE.Group()
+      lampGroup.position.set(slot.x, TABLE_Y, slot.z)
+      lampGroup.rotation.y = slot.rotY
+      lampGroup.userData.hotspot = 'workbench'
+      lampGroup.userData.lampId = lamp.id
+
+      const finish = FRAME_FINISH_PALETTE[lamp.frameColor]
+      const frameMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(finish.baseHex),
+        roughness: finish.roughness,
+        metalness: lamp.frameColor === 'obsidian' ? 0.12 : 0.05,
+      })
+
+      // 底座小木脚 + 四周自适应比例灯框 + 背壳
+      const cy = h / 2 + bar + 0.008
+      this.addBox(lampGroup, w + bar * 2 + 0.016, 0.014, d + 0.02, frameMat, 0, 0.007, 0)
+      this.addBox(lampGroup, w + bar * 2, bar, d, frameMat, 0, cy + h / 2 + bar / 2, 0)
+      this.addBox(lampGroup, w + bar * 2, bar, d, frameMat, 0, cy - h / 2 - bar / 2, 0)
+      this.addBox(lampGroup, bar, h, d, frameMat, -w / 2 - bar / 2, cy, 0)
+      this.addBox(lampGroup, bar, h, d, frameMat, w / 2 + bar / 2, cy, 0)
+      this.addBox(lampGroup, w + bar * 1.4, h + bar * 1.4, 0.012, frameMat, 0, cy, -d / 2 + 0.006)
+
+      // 正面发光纸雕画面
+      const tex = new THREE.CanvasTexture(canvas)
+      tex.colorSpace = THREE.SRGBColorSpace
+      tex.anisotropy = 8
+      tex.needsUpdate = true
+
+      const frontMat = new THREE.MeshStandardMaterial({
+        map: tex,
+        emissive: new THREE.Color('#ffffff'),
+        emissiveMap: tex,
+        emissiveIntensity: 1.2 * this.lastSnapshot.lampEmissiveScale,
+        roughness: 0.62,
+      })
+      const frontPlane = new THREE.Mesh(new THREE.PlaneGeometry(w, h), frontMat)
+      frontPlane.position.set(0, cy, d / 2 - 0.014)
+      frontPlane.userData.hotspot = 'workbench'
+      frontPlane.userData.lampId = lamp.id
+      lampGroup.add(frontPlane)
+
+      // 内部暖色散射点光源（投射在工作台木面与周边剪纸上）
+      const lightColor =
+        lamp.lighting.areaStyle === 'solid'
+          ? lamp.lighting.areaColor
+          : lamp.lighting.areaGradientBottom
+      const baseIntensity = (count > 2 ? 0.85 : 1.35) * Math.max(0.45, lamp.lighting.areaIntensity)
+      const pt = new THREE.PointLight(
+        new THREE.Color(lightColor),
+        baseIntensity * this.lastSnapshot.lampAdaptiveIntensity,
+        2.5,
+        1.75,
+      )
+      pt.position.set(0, cy, d / 2 + 0.07)
+      lampGroup.add(pt)
+
+      this.placedLampsGroup.add(lampGroup)
+      this.placedLamps.push({
+        id: lamp.id,
+        group: lampGroup,
+        frontMat,
+        pointLight: pt,
+        baseLightIntensity: baseIntensity,
+        phase: idx * 1.9,
+      })
+    })
+  }
+
+  /** 同步窗花剪纸展览墙（每件剪纸的框体严格随原图长宽比自适应调整） */
+  async syncExhibitions(items: ExhibitionArtwork[]): Promise<void> {
+    const version = ++this.galleryBuildVersion
+
+    const loaded = await Promise.all(
+      items.map(async (item) => {
+        try {
+          const img = await loadHtmlImage(item.imageDataUrl)
+          return { item, img }
+        } catch {
+          return null
+        }
+      }),
+    )
+    if (this.disposed || version !== this.galleryBuildVersion) return
+
+    this.clearObject3D(this.galleryDynamicGroup)
+
+    const valid = loaded.filter((v): v is { item: ExhibitionArtwork; img: HTMLImageElement } => v !== null)
+    const board1Items = valid.filter((_, i) => i % 2 === 0)
+    const board2Items = valid.filter((_, i) => i % 2 === 1)
+
+    this.layoutExhibitionBoard(-1.18, board1Items)
+    this.layoutExhibitionBoard(0.92, board2Items)
+  }
+
+  /** 同步「剪纸动起来」展板（自适应排版展示 GIF 动图，并在 3D 中实时逐帧更新） */
+  syncAnimations(items: AnimatedCutItem[]): void {
+    for (const tile of this.animatedTiles) {
+      tile.player.dispose()
+      tile.texture.dispose()
+    }
+    this.animatedTiles = []
+    this.clearObject3D(this.animateDynamicGroup)
+
+    const count = items.length
+    if (count === 0) return
+
+    // 展板有效内框：宽 1.66m × 高 1.18m，依据数量与每张图宽高比自适应分排布局
+    const innerW = 1.56
+    const innerH = 1.06
+    const rows = count <= 2 ? 1 : count <= 6 ? 2 : 3
+    const gap = 0.06
+    const rowH = (innerH - gap * (rows - 1)) / rows
+
+    const perRow = Math.ceil(count / rows)
+    for (let r = 0; r < rows; r++) {
+      const rowItems = items.slice(r * perRow, (r + 1) * perRow)
+      if (rowItems.length === 0) continue
+
+      const sumAspect = rowItems.reduce((acc, it) => acc + Math.max(0.5, Math.min(2.0, it.aspectRatio || 1)), 0)
+      const availW = innerW - gap * (rowItems.length - 1)
+      const hFit = Math.min(rowH, availW / Math.max(sumAspect, 0.5))
+      const totalRowW = sumAspect * hFit + gap * (rowItems.length - 1)
+
+      let cursorX = -totalRowW / 2
+      const rowCenterY = innerH / 2 - r * (rowH + gap) - rowH / 2
+
+      for (const item of rowItems) {
+        const aspect = Math.max(0.5, Math.min(2.0, item.aspectRatio || 1))
+        const w = hFit * aspect
+        const h = hFit
+        const cx = cursorX + w / 2
+        cursorX += w + gap
+
+        const player = new GifFramePlayer(item, 280)
+        const tex = new THREE.CanvasTexture(player.canvas)
+        tex.colorSpace = THREE.SRGBColorSpace
+        tex.anisotropy = 4
+        tex.needsUpdate = true
+
+        // 细金木镶边画框（严格随 GIF 宽高比自适应）
+        const ft = 0.016
+        this.addBox(this.animateDynamicGroup, w + ft * 2, h + ft * 2, 0.014, this.darkWalnutMat, cx, rowCenterY, 0.018, false, true)
+        const mesh = new THREE.Mesh(
+          new THREE.PlaneGeometry(w, h),
+          new THREE.MeshStandardMaterial({
+            map: tex,
+            emissive: new THREE.Color('#fff5e4'),
+            emissiveMap: tex,
+            emissiveIntensity: 0.34,
+            roughness: 0.7,
+          }),
+        )
+        mesh.position.set(cx, rowCenterY, 0.027)
+        mesh.userData.hotspot = 'animate'
+        this.animateDynamicGroup.add(mesh)
+
+        this.animatedTiles.push({ player, texture: tex })
+      }
+    }
+  }
+
+  /** 截取当前工作室全画幅高清 PNG */
+  captureScreenshot(): string {
+    this.renderer.render(this.scene, this.camera)
+    return this.renderer.domElement.toDataURL('image/png')
+  }
+
+  /* ==========================================================================
+   * 室内建筑与中式氛围搭建
+   * ========================================================================== */
+
+  private addBox(
+    parent: THREE.Object3D,
+    w: number,
+    h: number,
+    d: number,
+    mat: THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+    cast = true,
+    recv = true,
+  ): THREE.Mesh {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat)
+    mesh.position.set(x, y, z)
+    mesh.castShadow = cast
+    mesh.receiveShadow = recv
+    parent.add(mesh)
+    return mesh
+  }
+
+  private buildRoomShell(): void {
+    const plaster = createPlasterTextures()
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: 0xf4ecdf,
+      map: plaster.map,
+      bumpMap: plaster.bumpMap,
+      bumpScale: 0.012,
+      roughness: 0.88,
+    })
+
+    const floorTex = createWoodTextures(
+      {
+        base: '#ae8055',
+        tones: ['#b28358', '#a07249', '#be8f63', '#92653f', '#a97a50', '#b6875b'],
+        dark: 'rgba(54, 30, 14, 0.24)',
+        light: 'rgba(242, 204, 152, 0.16)',
+      },
+      11,
+      false,
+      8,
+    )
+    floorTex.map.repeat.set(3.2, 4.0)
+    floorTex.bumpMap.repeat.set(3.2, 4.0)
+    const floorMat = new THREE.MeshStandardMaterial({
+      map: floorTex.map,
+      bumpMap: floorTex.bumpMap,
+      bumpScale: 0.01,
+      roughness: 0.42,
+      metalness: 0.03,
+    })
+
+    const ceilingTex = createWoodTextures(
+      {
+        base: '#9b714e',
+        tones: ['#a37854', '#906745', '#ab805b', '#875f3e', '#986e4c'],
+        dark: 'rgba(42, 24, 12, 0.28)',
+        light: 'rgba(225, 182, 134, 0.16)',
+      },
+      22,
+      false,
+      10,
+    )
+    ceilingTex.map.repeat.set(2.8, 2.8)
+    ceilingTex.bumpMap.repeat.set(2.8, 2.8)
+    const ceilingMat = new THREE.MeshStandardMaterial({
+      map: ceilingTex.map,
+      bumpMap: ceilingTex.bumpMap,
+      bumpScale: 0.014,
+      roughness: 0.72,
+      metalness: 0.02,
+    })
+
+    const beamTex = createWoodTextures(
+      { base: '#8a6142', dark: 'rgba(34, 18, 9, 0.30)', light: 'rgba(212, 166, 118, 0.18)' },
+      33,
+    )
+    beamTex.map.repeat.set(2.4, 1)
+    const beamMat = new THREE.MeshStandardMaterial({
+      map: beamTex.map,
+      bumpMap: beamTex.bumpMap,
+      bumpScale: 0.015,
+      roughness: 0.68,
+      metalness: 0.03,
+    })
+
+    const midZ = (BACK_Z + FRONT_Z) / 2
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_W, ROOM_D), floorMat)
+    floor.rotation.x = -Math.PI / 2
+    floor.position.set(0, 0, midZ)
+    floor.receiveShadow = true
+    this.roomGroup.add(floor)
+
+    // 实心屋顶与裸露中式实木屋梁
+    this.addBox(this.roomGroup, ROOM_W + 0.6, 0.24, ROOM_D + 0.8, ceilingMat, 0, ROOM_H + 0.12, midZ - 0.15)
+    const beamXs = [-3.68, -2.56, -1.44, -0.32, 0.8, 1.92, 3.04, 3.68]
+    beamXs.forEach((bx, idx) => {
+      const isEdge = idx === 0 || idx === beamXs.length - 1
+      const bh = isEdge ? 0.2 : 0.21
+      this.addBox(this.roomGroup, isEdge ? 0.16 : 0.15, bh, ROOM_D + 0.08, beamMat, bx, ROOM_H - bh / 2, midZ)
+    })
+    this.addBox(this.roomGroup, ROOM_W, 0.17, 0.14, beamMat, 0, ROOM_H - 0.085, BACK_Z + 0.07)
+
+    // 左、右、前墙面
+    const leftWall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_D, ROOM_H), wallMat)
+    leftWall.rotation.y = Math.PI / 2
+    leftWall.position.set(LEFT_X, ROOM_H / 2, midZ)
+    leftWall.receiveShadow = true
+    this.roomGroup.add(leftWall)
+
+    const rightWall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_D, ROOM_H), wallMat)
+    rightWall.rotation.y = -Math.PI / 2
+    rightWall.position.set(RIGHT_X, ROOM_H / 2, midZ)
+    rightWall.receiveShadow = true
+    this.roomGroup.add(rightWall)
+
+    const frontWall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_W, ROOM_H), wallMat)
+    frontWall.rotation.y = Math.PI
+    frontWall.position.set(0, ROOM_H / 2, FRONT_Z)
+    this.roomGroup.add(frontWall)
+
+    // 后墙实体（留出真实大窗洞 X: -2.26 ~ +0.86, Y: 0.96 ~ 2.58）
+    const WIN_X0 = -2.26
+    const WIN_X1 = 0.86
+    const WIN_Y0 = 0.96
+    const WIN_Y1 = 2.58
+    const WIN_W = WIN_X1 - WIN_X0
+    const WIN_CX = (WIN_X0 + WIN_X1) / 2
+    const WALL_T = 0.22
+
+    this.addBox(this.roomGroup, WIN_X0 - LEFT_X, ROOM_H, WALL_T, wallMat, (LEFT_X + WIN_X0) / 2, ROOM_H / 2, BACK_Z - WALL_T / 2)
+    this.addBox(this.roomGroup, RIGHT_X - WIN_X1, ROOM_H, WALL_T, wallMat, (WIN_X1 + RIGHT_X) / 2, ROOM_H / 2, BACK_Z - WALL_T / 2)
+    this.addBox(this.roomGroup, WIN_W, WIN_Y0, WALL_T, wallMat, WIN_CX, WIN_Y0 / 2, BACK_Z - WALL_T / 2)
+    this.addBox(this.roomGroup, WIN_W, ROOM_H - WIN_Y1, WALL_T, wallMat, WIN_CX, (WIN_Y1 + ROOM_H) / 2, BACK_Z - WALL_T / 2)
+
+    // 深胡桃木踢脚线
+    const BASE_H = 0.11
+    this.addBox(this.roomGroup, ROOM_W, BASE_H, 0.03, this.darkWalnutMat, 0, BASE_H / 2, BACK_Z + 0.015, false, true)
+    this.addBox(this.roomGroup, 0.03, BASE_H, ROOM_D, this.darkWalnutMat, LEFT_X + 0.015, BASE_H / 2, midZ, false, true)
+    this.addBox(this.roomGroup, 0.03, BASE_H, ROOM_D, this.darkWalnutMat, RIGHT_X - 0.015, BASE_H / 2, midZ, false, true)
+  }
+
+  private buildLatticeWindowAndBambooCourtyard(): void {
+    const WIN_X0 = -2.26
+    const WIN_X1 = 0.86
+    const WIN_Y0 = 0.96
+    const WIN_Y1 = 2.58
+    const WIN_W = WIN_X1 - WIN_X0
+    const WIN_H = WIN_Y1 - WIN_Y0
+    const WIN_CX = (WIN_X0 + WIN_X1) / 2
+    const WIN_CY = (WIN_Y0 + WIN_Y1) / 2
+
+    const windowGroup = new THREE.Group()
+    this.roomGroup.add(windowGroup)
+
+    const frameD = 0.18
+    const frameZ = BACK_Z - 0.06
+    this.addBox(windowGroup, WIN_W + 0.14, 0.075, frameD, this.darkWalnutMat, WIN_CX, WIN_Y1 + 0.02, frameZ)
+    this.addBox(windowGroup, WIN_W + 0.22, 0.065, frameD + 0.08, this.darkWalnutMat, WIN_CX, WIN_Y0 - 0.02, frameZ + 0.03)
+    this.addBox(windowGroup, 0.075, WIN_H + 0.08, frameD, this.darkWalnutMat, WIN_X0 - 0.02, WIN_CY, frameZ)
+    this.addBox(windowGroup, 0.075, WIN_H + 0.08, frameD, this.darkWalnutMat, WIN_X1 + 0.02, WIN_CY, frameZ)
+
+    // 四扇中式回纹木窗格
+    const panelCount = 4
+    const panelW = WIN_W / panelCount
+    const barD = 0.04
+    const barZ = BACK_Z - 0.08
+
+    for (let i = 0; i < panelCount; i++) {
+      const px0 = WIN_X0 + i * panelW
+      const pcx = px0 + panelW / 2
+      const st = 0.038
+      this.addBox(windowGroup, st, WIN_H, 0.055, this.darkWalnutMat, px0 + st / 2, WIN_CY, barZ)
+      this.addBox(windowGroup, st, WIN_H, 0.055, this.darkWalnutMat, px0 + panelW - st / 2, WIN_CY, barZ)
+      this.addBox(windowGroup, panelW, st, 0.055, this.darkWalnutMat, pcx, WIN_Y0 + st / 2, barZ)
+      this.addBox(windowGroup, panelW, st, 0.055, this.darkWalnutMat, pcx, WIN_Y1 - st / 2, barZ)
+
+      const mw = 0.02
+      const innerW = panelW - 0.1
+      const innerH = WIN_H - 0.1
+      const subW = innerW * 0.56
+      const subH = innerH * 0.64
+
+      this.addBox(windowGroup, subW, mw, barD, this.darkWalnutMat, pcx, WIN_CY + subH / 2, barZ, true, false)
+      this.addBox(windowGroup, subW, mw, barD, this.darkWalnutMat, pcx, WIN_CY - subH / 2, barZ, true, false)
+      this.addBox(windowGroup, mw, subH, barD, this.darkWalnutMat, pcx - subW / 2, WIN_CY, barZ, true, false)
+      this.addBox(windowGroup, mw, subH, barD, this.darkWalnutMat, pcx + subW / 2, WIN_CY, barZ, true, false)
+
+      this.addBox(windowGroup, innerW, mw, barD, this.darkWalnutMat, pcx, WIN_CY + innerH * 0.38, barZ, true, false)
+      this.addBox(windowGroup, innerW, mw, barD, this.darkWalnutMat, pcx, WIN_CY - innerH * 0.38, barZ, true, false)
+      this.addBox(windowGroup, mw, innerH * 0.18, barD, this.darkWalnutMat, pcx, WIN_Y1 - 0.05 - innerH * 0.09, barZ, true, false)
+      this.addBox(windowGroup, mw, innerH * 0.18, barD, this.darkWalnutMat, pcx, WIN_Y0 + 0.05 + innerH * 0.09, barZ, true, false)
+
+      const cs = 0.11
+      const corners: [number, number][] = [
+        [px0 + 0.05 + cs / 2, WIN_Y1 - 0.05 - cs / 2],
+        [px0 + panelW - 0.05 - cs / 2, WIN_Y1 - 0.05 - cs / 2],
+        [px0 + 0.05 + cs / 2, WIN_Y0 + 0.05 + cs / 2],
+        [px0 + panelW - 0.05 - cs / 2, WIN_Y0 + 0.05 + cs / 2],
+      ]
+      for (const [cx, cy] of corners) {
+        this.addBox(windowGroup, cs, mw * 0.9, barD * 0.9, this.darkWalnutMat, cx, cy + cs / 2, barZ, true, false)
+        this.addBox(windowGroup, cs, mw * 0.9, barD * 0.9, this.darkWalnutMat, cx, cy - cs / 2, barZ, true, false)
+        this.addBox(windowGroup, mw * 0.9, cs, barD * 0.9, this.darkWalnutMat, cx - cs / 2, cy, barZ, true, false)
+        this.addBox(windowGroup, mw * 0.9, cs, barD * 0.9, this.darkWalnutMat, cx + cs / 2, cy, barZ, true, false)
+      }
+    }
+
+    // 柔和窗玻璃柔光层
+    this.windowGlassMat = new THREE.MeshBasicMaterial({
+      map: createWindowGlazeTexture(),
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    })
+    const windowGlass = new THREE.Mesh(new THREE.PlaneGeometry(WIN_W, WIN_H), this.windowGlassMat)
+    windowGlass.position.set(WIN_CX, WIN_CY, BACK_Z - 0.09)
+    this.roomGroup.add(windowGlass)
+
+    // 窗外双层天幕（白昼晴空 + 深夜星空，随时间平滑淡入淡出）
+    const exterior = new THREE.Group()
+    this.scene.add(exterior)
+
+    this.daySkyMat = new THREE.MeshBasicMaterial({
+      map: createDaySkyBackdropTexture(),
+      color: 0xffffff,
+      transparent: true,
+      opacity: 1,
+    })
+    const daySky = new THREE.Mesh(new THREE.PlaneGeometry(11.5, 6.2), this.daySkyMat)
+    daySky.position.set(WIN_CX, 1.9, -6.2)
+    exterior.add(daySky)
+
+    this.nightSkyMat = new THREE.MeshBasicMaterial({
+      map: createNightSkyBackdropTexture(),
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    })
+    const nightSky = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 6.3), this.nightSkyMat)
+    nightSky.position.set(WIN_CX, 1.9, -6.15)
+    exterior.add(nightSky)
+
+    // 3D 微风摇曳竹林
+    const bambooMat = new THREE.MeshStandardMaterial({
+      color: 0xb7ba84,
+      roughness: 0.85,
+      emissive: 0x5c6238,
+      emissiveIntensity: 0.35,
+    })
+    const leafMat = new THREE.MeshBasicMaterial({
+      map: createBambooLeafTexture(),
+      color: 0xdfe2b8,
+      transparent: true,
+      opacity: 0.62,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+    const bRand = createSeededRandom(808)
+    const bambooCoords: [number, number, number][] = [
+      [-2.55, -3.75, 0.024],
+      [-2.18, -4.05, 0.022],
+      [-1.85, -4.45, 0.02],
+      [0.35, -4.35, 0.022],
+      [0.72, -3.85, 0.024],
+      [1.12, -3.7, 0.025],
+    ]
+    const leafGeo = new THREE.PlaneGeometry(0.32, 0.072)
+    for (const [bx, bz, br] of bambooCoords) {
+      const stalk = new THREE.Group()
+      stalk.position.set(bx, 0, bz)
+      const culm = new THREE.Mesh(new THREE.CylinderGeometry(br * 0.78, br, 4.4, 8), bambooMat)
+      culm.position.y = 2.2
+      stalk.add(culm)
+      for (let n = 1; n <= 7; n++) {
+        const ny = n * 0.52
+        if (ny > 1.0 && ny < 3.3) {
+          for (let k = 0; k < 5; k++) {
+            const leaf = new THREE.Mesh(leafGeo, leafMat)
+            const a = bRand() * Math.PI * 2
+            leaf.position.set(Math.cos(a) * 0.14, ny + (bRand() - 0.5) * 0.18, Math.sin(a) * 0.14)
+            leaf.rotation.set((bRand() - 0.5) * 0.6, a, (bRand() - 0.5) * 0.9 - 0.3)
+            stalk.add(leaf)
+          }
+        }
+      }
+      stalk.userData = { baseRotZ: (bRand() - 0.5) * 0.12, phase: bRand() * Math.PI * 2 }
+      stalk.rotation.z = stalk.userData.baseRotZ as number
+      exterior.add(stalk)
+      this.bambooStalks.push(stalk)
+    }
+  }
+
+  private buildWoodenDoorAndSconce(): void {
+    const DOOR_X = 2.02
+    const DOOR_W = 0.94
+    const DOOR_H = 2.18
+    this.doorGroup.position.set(DOOR_X, 0, BACK_Z + 0.02)
+    this.doorGroup.userData.hotspot = 'door'
+    this.roomGroup.add(this.doorGroup)
+
+    this.addBox(this.doorGroup, DOOR_W + 0.14, 0.08, 0.06, this.darkWalnutMat, 0, DOOR_H + 0.04, 0.01)
+    this.addBox(this.doorGroup, 0.075, DOOR_H + 0.04, 0.06, this.darkWalnutMat, -DOOR_W / 2 - 0.035, DOOR_H / 2, 0.01)
+    this.addBox(this.doorGroup, 0.075, DOOR_H + 0.04, 0.06, this.darkWalnutMat, DOOR_W / 2 + 0.035, DOOR_H / 2, 0.01)
+
+    const doorLeafMat = this.darkWalnutMat.clone()
+    doorLeafMat.color = new THREE.Color(0xd2b79e)
+    this.addBox(this.doorGroup, DOOR_W, DOOR_H, 0.045, doorLeafMat, 0, DOOR_H / 2, -0.005)
+
+    const addDoorPanel = (cy: number, ph: number) => {
+      const pw = DOOR_W - 0.24
+      this.addBox(this.doorGroup, pw, 0.03, 0.022, this.darkWalnutMat, 0, cy + ph / 2, 0.02, false, true)
+      this.addBox(this.doorGroup, pw, 0.03, 0.022, this.darkWalnutMat, 0, cy - ph / 2, 0.02, false, true)
+      this.addBox(this.doorGroup, 0.03, ph, 0.022, this.darkWalnutMat, -pw / 2, cy, 0.02, false, true)
+      this.addBox(this.doorGroup, 0.03, ph, 0.022, this.darkWalnutMat, pw / 2, cy, 0.02, false, true)
+      this.addBox(this.doorGroup, pw - 0.06, ph - 0.06, 0.012, doorLeafMat, 0, cy, 0.016, false, true)
+    }
+    addDoorPanel(1.5, 0.96)
+    addDoorPanel(0.52, 0.62)
+
+    // 黄铜执手与锁孔
+    const handleX = -DOOR_W / 2 + 0.11
+    const handleBase = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.015, 16), this.brassMat)
+    handleBase.rotation.x = Math.PI / 2
+    handleBase.position.set(handleX, 1.02, 0.028)
+    this.doorGroup.add(handleBase)
+
+    const lever = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.016, 0.016), this.brassMat)
+    lever.position.set(handleX + 0.048, 1.02, 0.048)
+    this.doorGroup.add(lever)
+
+    // 门左侧复古黄铜暖光壁灯（呼应夜景参考图 image.png）
+    const sconce = new THREE.Group()
+    sconce.position.set(1.25, 1.88, BACK_Z + 0.05)
+    const backplate = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.018, 16), this.brassMat)
+    backplate.rotation.x = Math.PI / 2
+    sconce.add(backplate)
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.014, 0.11), this.brassMat)
+    arm.position.set(0, 0, 0.055)
+    sconce.add(arm)
+    const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.072, 0.11, 18, 1, true), this.brassMat)
+    shade.position.set(0, -0.055, 0.1)
+    sconce.add(shade)
+    this.sconceBulbMat = new THREE.MeshStandardMaterial({
+      color: 0xffefc8,
+      emissive: new THREE.Color(0xffb85c),
+      emissiveIntensity: 0.7,
+    })
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.024, 12, 12), this.sconceBulbMat)
+    bulb.position.set(0, -0.09, 0.1)
+    sconce.add(bulb)
+    this.sconceLight = new THREE.PointLight(0xffb45a, 0.7, 2.8, 1.8)
+    this.sconceLight.position.set(0, -0.14, 0.16)
+    sconce.add(this.sconceLight)
+    this.roomGroup.add(sconce)
+  }
+
+  private buildWorkbenchAndCraftProps(): void {
+    // 亚麻编织大地毯
+    const rugTex = createRugTextures()
+    const rug = new THREE.Mesh(
+      new THREE.BoxGeometry(3.45, 0.014, 2.38),
+      new THREE.MeshStandardMaterial({
+        map: rugTex.map,
+        bumpMap: rugTex.bumpMap,
+        bumpScale: 0.016,
+        roughness: 0.94,
+      }),
+    )
+    rug.position.set(-0.56, 0.007, -0.22)
+    rug.receiveShadow = true
+    this.roomGroup.add(rug)
+
+    const tableWoodTex = createWoodTextures(
+      { base: '#825838', dark: 'rgba(30, 16, 7, 0.32)', light: 'rgba(208, 158, 108, 0.18)' },
+      55,
+    )
+    tableWoodTex.map.repeat.set(1.6, 1)
+    const tableWoodMat = new THREE.MeshStandardMaterial({
+      map: tableWoodTex.map,
+      bumpMap: tableWoodTex.bumpMap,
+      bumpScale: 0.014,
+      roughness: 0.5,
+      metalness: 0.04,
+    })
+
+    this.workbenchGroup.position.set(-0.62, 0, -0.35)
+    this.workbenchGroup.userData.hotspot = 'workbench'
+    this.roomGroup.add(this.workbenchGroup)
+
+    const TW = 2.6
+    const TD = 0.98
+    const TOP_T = 0.068
+    this.addBox(this.workbenchGroup, TW, TOP_T, TD, tableWoodMat, 0, TABLE_Y - TOP_T / 2, 0)
+    this.addBox(this.workbenchGroup, TW - 0.36, 0.07, TD - 0.24, this.darkWalnutMat, 0, TABLE_Y - TOP_T - 0.035, 0)
+
+    const legW = 0.105
+    const legX = TW / 2 - 0.28
+    const legZ = TD / 2 - 0.16
+    const legH = TABLE_Y - TOP_T
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        this.addBox(this.workbenchGroup, legW, legH, legW, tableWoodMat, sx * legX, legH / 2, sz * legZ)
+      }
+      this.addBox(this.workbenchGroup, 0.075, 0.085, legZ * 2 + 0.04, tableWoodMat, sx * legX, 0.22, 0)
+    }
+    this.addBox(this.workbenchGroup, TW - 0.34, 0.078, 0.075, tableWoodMat, 0, 0.22, 0)
+
+    // 动态摆放纸雕灯的专用容器
+    this.placedLampsGroup.userData.hotspot = 'workbench'
+    this.workbenchGroup.add(this.placedLampsGroup)
+
+    // 绿色刻度切割垫 + 正在刻制的红团花剪纸
+    const cuttingMat = new THREE.Mesh(
+      new THREE.BoxGeometry(0.88, 0.006, 0.44),
+      new THREE.MeshStandardMaterial({ map: createCuttingMatTexture(), roughness: 0.72, metalness: 0.02 }),
+    )
+    cuttingMat.position.set(0.02, TABLE_Y + 0.003, 0.12)
+    cuttingMat.receiveShadow = true
+    this.workbenchGroup.add(cuttingMat)
+
+    const activeCutImg = new Image()
+    activeCutImg.src = renderPaperCutMotifDataUrl('mandala', { paperBg: false })
+    const activeCutTex = new THREE.Texture(activeCutImg)
+    activeCutTex.colorSpace = THREE.SRGBColorSpace
+    activeCutImg.onload = () => {
+      activeCutTex.needsUpdate = true
+    }
+    const activeCut = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.25, 0.25),
+      new THREE.MeshStandardMaterial({
+        map: activeCutTex,
+        transparent: true,
+        alphaTest: 0.14,
+        roughness: 0.78,
+        side: THREE.DoubleSide,
+      }),
+    )
+    activeCut.rotation.x = -Math.PI / 2
+    activeCut.position.set(0.0, TABLE_Y + 0.008, 0.12)
+    this.workbenchGroup.add(activeCut)
+
+    // 散落红宣纸、剪刀、刻刀与陶制笔筒
+    const redPaperMat = new THREE.MeshStandardMaterial({ color: 0xc42520, roughness: 0.82, side: THREE.DoubleSide })
+    for (const [rx, rz, rot, rw, rd] of [
+      [-0.58, 0.26, 0.18, 0.24, 0.18],
+      [-0.52, 0.22, -0.1, 0.21, 0.17],
+    ]) {
+      const sheet = new THREE.Mesh(new THREE.PlaneGeometry(rw, rd), redPaperMat)
+      sheet.rotation.x = -Math.PI / 2
+      sheet.rotation.z = rot
+      sheet.position.set(rx, TABLE_Y + 0.003 + Math.abs(rot) * 0.004, rz)
+      sheet.receiveShadow = true
+      this.workbenchGroup.add(sheet)
+    }
+
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0xcfd4d8, roughness: 0.28, metalness: 0.88 })
+    const scissors = new THREE.Group()
+    scissors.position.set(0.24, TABLE_Y + 0.01, 0.18)
+    scissors.rotation.y = -0.45
+    for (const s of [-1, 1]) {
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.004, 0.011), steelMat)
+      blade.position.set(0.03, 0, s * 0.008)
+      blade.rotation.y = s * 0.14
+      scissors.add(blade)
+      const loop = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.0035, 8, 16), this.brassMat)
+      loop.rotation.x = Math.PI / 2
+      loop.position.set(-0.045, 0, s * 0.022)
+      scissors.add(loop)
+    }
+    this.workbenchGroup.add(scissors)
+
+    const toolWoodMat = new THREE.MeshStandardMaterial({ color: 0xb0804d, roughness: 0.65 })
+    for (const [tx, tz, ry] of [
+      [-0.24, 0.16, 0.35],
+      [-0.3, 0.08, 0.62],
+    ]) {
+      const knife = new THREE.Group()
+      knife.position.set(tx, TABLE_Y + 0.011, tz)
+      knife.rotation.y = ry
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.006, 0.13, 10), toolWoodMat)
+      handle.rotation.z = Math.PI / 2
+      knife.add(handle)
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.006, 0.045, 4), steelMat)
+      tip.rotation.z = -Math.PI / 2
+      tip.position.x = 0.085
+      knife.add(tip)
+      this.workbenchGroup.add(knife)
+    }
+
+    // 陶制工具筒
+    const cupGroup = new THREE.Group()
+    cupGroup.position.set(0.58, TABLE_Y, -0.05)
+    const cup = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.042, 0.036, 0.11, 18),
+      new THREE.MeshStandardMaterial({ color: 0xd9cbb8, roughness: 0.62 }),
+    )
+    cup.position.y = 0.055
+    cup.castShadow = true
+    cupGroup.add(cup)
+    for (let i = 0; i < 6; i++) {
+      const stick = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.004, 0.0035, 0.2, 8),
+        i % 2 ? toolWoodMat : this.darkWalnutMat,
+      )
+      const a = (i / 6) * Math.PI * 2
+      stick.position.set(Math.cos(a) * 0.015, 0.115, Math.sin(a) * 0.015)
+      stick.rotation.set(Math.sin(a) * 0.16, 0, -Math.cos(a) * 0.16)
+      cupGroup.add(stick)
+    }
+    this.workbenchGroup.add(cupGroup)
+
+    // 右侧实木摇臂台灯
+    const deskLampGroup = new THREE.Group()
+    deskLampGroup.position.set(0.92, TABLE_Y, -0.1)
+    deskLampGroup.rotation.y = -0.38
+    this.workbenchGroup.add(deskLampGroup)
+
+    const oakMat = new THREE.MeshStandardMaterial({ color: 0x9c6b42, roughness: 0.56 })
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.092, 0.026, 24), oakMat)
+    base.position.y = 0.013
+    base.castShadow = true
+    deskLampGroup.add(base)
+
+    const arm1 = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.34, 0.024), oakMat)
+    arm1.position.set(0.045, 0.17, 0)
+    arm1.rotation.z = -0.26
+    arm1.castShadow = true
+    deskLampGroup.add(arm1)
+
+    const joint = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.038, 16), this.brassMat)
+    joint.rotation.x = Math.PI / 2
+    joint.position.set(0.09, 0.32, 0)
+    deskLampGroup.add(joint)
+
+    const arm2 = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.28, 0.022), oakMat)
+    arm2.position.set(-0.02, 0.4, 0)
+    arm2.rotation.z = 0.92
+    arm2.castShadow = true
+    deskLampGroup.add(arm2)
+
+    this.deskShadeMat = new THREE.MeshStandardMaterial({
+      color: 0xf4e3c4,
+      emissive: new THREE.Color(0xffbe68),
+      emissiveIntensity: 0.85,
+      roughness: 0.86,
+      side: THREE.DoubleSide,
+    })
+    const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.125, 0.165, 24, 1, true), this.deskShadeMat)
+    shade.position.set(-0.15, 0.39, 0)
+    shade.rotation.z = 0.36
+    shade.castShadow = true
+    deskLampGroup.add(shade)
+
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.028, 12, 12), new THREE.MeshBasicMaterial({ color: 0xfff3d4 }))
+    bulb.position.set(-0.15, 0.37, 0)
+    deskLampGroup.add(bulb)
+
+    this.deskSpot = new THREE.SpotLight(0xffbd6b, 2.0, 3.1, Math.PI * 0.36, 0.72, 1.5)
+    this.deskSpot.position.set(-0.15, 0.36, 0)
+    this.deskSpot.target.position.set(-0.28, 0, 0.08)
+    deskLampGroup.add(this.deskSpot)
+    deskLampGroup.add(this.deskSpot.target)
+  }
+
+  private buildLeftShelfAndAnimatedBoard(): void {
+    const shelfWoodTex = createWoodTextures(
+      { base: '#825838', dark: 'rgba(30, 16, 7, 0.32)', light: 'rgba(208, 158, 108, 0.18)' },
+      77,
+    )
+    const shelfWoodMat = new THREE.MeshStandardMaterial({
+      map: shelfWoodTex.map,
+      bumpMap: shelfWoodTex.bumpMap,
+      bumpScale: 0.012,
+      roughness: 0.54,
+    })
+
+    // 左侧实木宣纸收纳架
+    const shelfGroup = new THREE.Group()
+    shelfGroup.position.set(LEFT_X + 0.34, 0, 0.56)
+    this.roomGroup.add(shelfGroup)
+
+    const SW = 0.48
+    const SD = 1.42
+    const SH = 1.12
+    for (const sx of [-SW / 2 + 0.03, SW / 2 - 0.03]) {
+      for (const sz of [-SD / 2 + 0.03, SD / 2 - 0.03]) {
+        this.addBox(shelfGroup, 0.048, SH, 0.048, shelfWoodMat, sx, SH / 2, sz)
+      }
+    }
+    for (const sy of [0.16, 0.54, 0.92]) {
+      this.addBox(shelfGroup, SW, 0.032, SD, shelfWoodMat, 0, sy, 0)
+    }
+
+    const scrollMat = new THREE.MeshStandardMaterial({ color: 0xe6dac4, roughness: 0.85 })
+    const scrollEndMat = new THREE.MeshStandardMaterial({ color: 0xc2b092, roughness: 0.9 })
+    const addRoll = (parent: THREE.Object3D, x: number, y: number, z: number, len: number, r: number, ry = 1.54) => {
+      const roll = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 14), [scrollMat, scrollEndMat, scrollEndMat])
+      roll.position.set(x, y, z)
+      roll.rotation.set(0, ry, Math.PI / 2)
+      roll.castShadow = true
+      parent.add(roll)
+    }
+    addRoll(shelfGroup, 0.02, 0.975, 0.28, 0.54, 0.038, 1.48)
+    addRoll(shelfGroup, 0.05, 0.975, 0.14, 0.5, 0.034, 1.62)
+    addRoll(shelfGroup, -0.02, 1.032, 0.22, 0.52, 0.035, 1.54)
+
+    const redPaperMat = new THREE.MeshStandardMaterial({ color: 0xc42520, roughness: 0.82 })
+    this.addBox(shelfGroup, 0.34, 0.065, 0.42, redPaperMat, 0.01, 0.59, 0.34)
+    addRoll(shelfGroup, 0.02, 0.595, -0.2, 0.48, 0.036, 1.52)
+    addRoll(shelfGroup, -0.02, 0.595, -0.32, 0.46, 0.034, 1.6)
+
+    const wickerMat = new THREE.MeshStandardMaterial({ map: createWickerTexture(), roughness: 0.9 })
+    this.addBox(shelfGroup, 0.38, 0.24, 0.5, wickerMat, 0.02, 0.3, 0.32)
+    this.addBox(shelfGroup, 0.38, 0.24, 0.5, wickerMat, 0.02, 0.3, -0.3)
+
+    // 左墙「剪纸动起来」专属中式素绫动态展板（清晰独立区域，支持点击进入特写）
+    this.animateBoardGroup.position.set(LEFT_X + 0.03, 1.68, -1.18)
+    this.animateBoardGroup.rotation.y = Math.PI / 2
+    this.animateBoardGroup.userData.hotspot = 'animate'
+    this.roomGroup.add(this.animateBoardGroup)
+
+    const ABW = 1.72
+    const ABH = 1.24
+    const FT = 0.055
+    const silkTex = createSilkBoardTextures()
+    const silkMat = new THREE.MeshStandardMaterial({
+      map: silkTex.map,
+      bumpMap: silkTex.bumpMap,
+      bumpScale: 0.008,
+      roughness: 0.88,
+    })
+
+    const backing = new THREE.Mesh(new THREE.BoxGeometry(ABW, ABH, 0.028), silkMat)
+    backing.receiveShadow = true
+    backing.userData.hotspot = 'animate'
+    this.animateBoardGroup.add(backing)
+
+    // 胡桃木外框 + 顶部细铜饰条
+    this.addBox(this.animateBoardGroup, ABW + FT * 2, FT, 0.058, this.darkWalnutMat, 0, ABH / 2 + FT / 2, 0.012)
+    this.addBox(this.animateBoardGroup, ABW + FT * 2, FT, 0.058, this.darkWalnutMat, 0, -ABH / 2 - FT / 2, 0.012)
+    this.addBox(this.animateBoardGroup, FT, ABH, 0.058, this.darkWalnutMat, -ABW / 2 - FT / 2, 0, 0.012)
+    this.addBox(this.animateBoardGroup, FT, ABH, 0.058, this.darkWalnutMat, ABW / 2 + FT / 2, 0, 0.012)
+    this.addBox(this.animateBoardGroup, 0.52, 0.016, 0.012, this.brassMat, 0, ABH / 2 + FT + 0.01, 0.024, false, false)
+
+    this.animateDynamicGroup.userData.hotspot = 'animate'
+    this.animateBoardGroup.add(this.animateDynamicGroup)
+  }
+
+  private buildRightExhibitionWall(): void {
+    this.galleryGroup.userData.hotspot = 'gallery'
+    this.roomGroup.add(this.galleryGroup)
+
+    const corkTex = createCorkTextures()
+    const corkMat = new THREE.MeshStandardMaterial({
+      map: corkTex.map,
+      bumpMap: corkTex.bumpMap,
+      bumpScale: 0.014,
+      roughness: 0.92,
+    })
+
+    // 两块带深胡桃木外框的大幅软木展板
+    for (const zCenter of [-1.18, 0.92]) {
+      const board = new THREE.Group()
+      board.position.set(RIGHT_X - 0.03, 1.66, zCenter)
+      board.rotation.y = -Math.PI / 2
+      board.userData.hotspot = 'gallery'
+
+      const BW = 1.68
+      const BH = 1.46
+      const FT = 0.055
+      const cork = new THREE.Mesh(new THREE.BoxGeometry(BW, BH, 0.026), corkMat)
+      cork.receiveShadow = true
+      cork.castShadow = true
+      cork.userData.hotspot = 'gallery'
+      board.add(cork)
+
+      this.addBox(board, BW + FT * 2, FT, 0.055, this.darkWalnutMat, 0, BH / 2 + FT / 2, 0.012)
+      this.addBox(board, BW + FT * 2, FT, 0.055, this.darkWalnutMat, 0, -BH / 2 - FT / 2, 0.012)
+      this.addBox(board, FT, BH, 0.055, this.darkWalnutMat, -BW / 2 - FT / 2, 0, 0.012)
+      this.addBox(board, FT, BH, 0.055, this.darkWalnutMat, BW / 2 + FT / 2, 0, 0.012)
+      this.galleryGroup.add(board)
+    }
+
+    this.galleryDynamicGroup.userData.hotspot = 'gallery'
+    this.galleryGroup.add(this.galleryDynamicGroup)
+
+    // 顶置黄铜画廊轨道射灯（光束严格收敛于右墙展板，照度柔和且绝不干扰纸雕灯夜景）
+    const trackGroup = new THREE.Group()
+    trackGroup.position.set(RIGHT_X - 0.88, ROOM_H - 0.14, -0.15)
+    this.roomGroup.add(trackGroup)
+
+    this.addBox(trackGroup, 0.032, 0.024, 3.25, this.brassMat, 0, 0, 0, false, false)
+    for (const tz of [-1.05, 0.15, 1.15]) {
+      const head = new THREE.Group()
+      head.position.set(0, -0.06, tz)
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.06, 10), this.brassMat)
+      stem.position.y = 0.03
+      head.add(stem)
+      const can = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.038, 0.125, 16), this.brassMat)
+      can.rotation.z = 0.62
+      can.position.set(0.02, -0.02, 0)
+      head.add(can)
+      const lens = new THREE.Mesh(new THREE.CircleGeometry(0.032, 14), new THREE.MeshBasicMaterial({ color: 0xffe4ad }))
+      lens.position.set(0.056, -0.068, 0)
+      lens.rotation.y = Math.PI / 2
+      lens.rotation.x = 0.92
+      head.add(lens)
+      trackGroup.add(head)
+
+      if (tz !== 0.15) {
+        const sp = new THREE.SpotLight(0xffd89d, 1.32, 3.85, Math.PI * 0.28, 0.72, 1.85)
+        sp.position.set(RIGHT_X - 0.82, ROOM_H - 0.24, tz - 0.12)
+        sp.target.position.set(RIGHT_X - 0.04, 1.62, tz - 0.12)
+        this.scene.add(sp)
+        this.scene.add(sp.target)
+        this.gallerySpotLights.push(sp)
+      }
+    }
+  }
+
+  /** 按每张剪纸的实际长宽比在单块软木展板上自适应排版装框 */
+  private layoutExhibitionBoard(
+    zCenter: number,
+    items: Array<{ item: ExhibitionArtwork; img: HTMLImageElement }>,
+  ): void {
+    if (items.length === 0) return
+
+    const container = new THREE.Group()
+    container.position.set(RIGHT_X - 0.03, 1.66, zCenter)
+    container.rotation.y = -Math.PI / 2
+    container.userData.hotspot = 'gallery'
+
+    const innerW = 1.54
+    const innerH = 1.32
+    const rows = items.length <= 2 ? 1 : items.length <= 6 ? 2 : 3
+    const gap = 0.08
+    const rowH = (innerH - gap * (rows - 1)) / rows
+    const perRow = Math.ceil(items.length / rows)
+
+    for (let r = 0; r < rows; r++) {
+      const slice = items.slice(r * perRow, (r + 1) * perRow)
+      if (slice.length === 0) continue
+
+      const sumRatio = slice.reduce((acc, s) => acc + Math.max(0.45, Math.min(2.1, s.item.aspectRatio || 1)), 0)
+      const availW = innerW - gap * (slice.length - 1)
+      const hFit = Math.min(rowH * 0.92, availW / Math.max(sumRatio, 0.45))
+      const totalRowW = sumRatio * hFit + gap * (slice.length - 1)
+
+      let cursorX = -totalRowW / 2
+      const cy = innerH / 2 - r * (rowH + gap) - rowH / 2
+
+      for (const { item, img } of slice) {
+        const aspect = Math.max(0.45, Math.min(2.1, item.aspectRatio || 1))
+        const w = hFit * aspect
+        const h = hFit
+        const cx = cursorX + w / 2
+        cursorX += w + gap
+
+        const tex = new THREE.Texture(img)
+        tex.colorSpace = THREE.SRGBColorSpace
+        tex.anisotropy = 8
+        tex.needsUpdate = true
+
+        // 随剪纸比例自适应的精致细框
+        const frameMat =
+          item.frameTone === 'ebony'
+            ? this.ebonyMat
+            : item.frameTone === 'gold'
+              ? this.brassMat
+              : this.darkWalnutMat
+        const ft = 0.018
+        const fz = 0.02
+        this.addBox(container, w + ft * 2, ft, 0.018, frameMat, cx, cy + h / 2 + ft / 2, fz, false, true)
+        this.addBox(container, w + ft * 2, ft, 0.018, frameMat, cx, cy - h / 2 - ft / 2, fz, false, true)
+        this.addBox(container, ft, h, 0.018, frameMat, cx - w / 2 - ft / 2, cy, fz, false, true)
+        this.addBox(container, ft, h, 0.018, frameMat, cx + w / 2 + ft / 2, cy, fz, false, true)
+
+        // 若启用宣纸衬底，背后垫一块微米白纸卡
+        if (item.hasPaperBacking) {
+          const backing = new THREE.Mesh(
+            new THREE.PlaneGeometry(w, h),
+            new THREE.MeshStandardMaterial({ color: 0xf2e8d8, roughness: 0.9 }),
+          )
+          backing.position.set(cx, cy, fz - 0.002)
+          container.add(backing)
+        }
+
+        const artMesh = new THREE.Mesh(
+          new THREE.PlaneGeometry(w, h),
+          new THREE.MeshStandardMaterial({
+            map: tex,
+            transparent: true,
+            alphaTest: 0.08,
+            roughness: 0.78,
+            side: THREE.DoubleSide,
+          }),
+        )
+        artMesh.position.set(cx, cy, fz + 0.002)
+        artMesh.receiveShadow = true
+        artMesh.userData.hotspot = 'gallery'
+        container.add(artMesh)
+
+        // 顶部细铜挂钉
+        const pin = new THREE.Mesh(new THREE.SphereGeometry(0.008, 10, 10), this.brassMat)
+        pin.position.set(cx, cy + h / 2 + ft * 0.5, fz + 0.012)
+        container.add(pin)
+      }
+    }
+
+    this.galleryDynamicGroup.add(container)
+  }
+
+  private buildAtmosphereSunRaysAndDust(): void {
+    this.sunRayMat = new THREE.MeshBasicMaterial({
+      map: createSunRayTexture(),
+      transparent: true,
+      opacity: 0.34,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+    const raysGroup = new THREE.Group()
+    for (let i = 0; i < 4; i++) {
+      const ray = new THREE.Mesh(new THREE.PlaneGeometry(0.68, 3.8), this.sunRayMat)
+      ray.position.set(-2.26 + 0.42 + i * 0.76, 1.38, -1.25)
+      ray.rotation.set(-0.62, 0.26, -0.24)
+      raysGroup.add(ray)
+    }
+    this.scene.add(raysGroup)
+
+    const moteCount = 60
+    const motePos = new Float32Array(moteCount * 3)
+    this.dustPhases = new Float32Array(moteCount)
+    const rand = createSeededRandom(909)
+    for (let i = 0; i < moteCount; i++) {
+      motePos[i * 3] = -2.1 + rand() * 3.1
+      motePos[i * 3 + 1] = 0.75 + rand() * 1.9
+      motePos[i * 3 + 2] = -2.2 + rand() * 2.2
+      this.dustPhases[i] = rand() * Math.PI * 2
+    }
+    this.dustGeo = new THREE.BufferGeometry()
+    this.dustGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3))
+    this.dustMat = new THREE.PointsMaterial({
+      map: createSoftCircleTexture(),
+      color: 0xffe4ad,
+      size: 0.028,
+      transparent: true,
+      opacity: 0.3,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+    this.scene.add(new THREE.Points(this.dustGeo, this.dustMat))
+  }
+
+  private buildLightingRig(): void {
+    this.hemiLight = new THREE.HemisphereLight(0xfff1dc, 0xa87c52, 1.16)
+    this.scene.add(this.hemiLight)
+
+    this.sunLight = new THREE.DirectionalLight(0xffd796, 3.15)
+    this.sunLight.position.set(-3.7, 3.3, -6.9)
+    this.sunLight.target.position.set(0.85, 0.25, 0.55)
+    this.sunLight.castShadow = true
+    this.sunLight.shadow.mapSize.set(2048, 2048)
+    this.sunLight.shadow.camera.near = 1.0
+    this.sunLight.shadow.camera.far = 19.0
+    this.sunLight.shadow.camera.left = -4.8
+    this.sunLight.shadow.camera.right = 4.8
+    this.sunLight.shadow.camera.top = 3.8
+    this.sunLight.shadow.camera.bottom = -2.6
+    this.sunLight.shadow.bias = -0.00045
+    this.sunLight.shadow.normalBias = 0.022
+    this.scene.add(this.sunLight)
+    this.scene.add(this.sunLight.target)
+
+    this.windowFillLight = new THREE.PointLight(0xffe4ba, 2.2, 11.5, 1.25)
+    this.windowFillLight.position.set(-0.65, 1.9, -1.45)
+    this.scene.add(this.windowFillLight)
+
+    this.ceilingBounce = new THREE.PointLight(0xffd9a8, 1.45, 12.0, 1.25)
+    this.ceilingBounce.position.set(0.15, 1.65, 1.45)
+    this.scene.add(this.ceilingBounce)
+  }
+
+  private applyLightingSnapshot(s: LightingSnapshot): void {
+    this.sunLight.position.copy(s.sunPos)
+    this.sunLight.target.position.copy(s.sunTarget)
+    this.sunLight.target.updateMatrixWorld()
+    this.sunLight.color.copy(s.sunColor)
+    this.sunLight.intensity = s.sunIntensity
+
+    this.hemiLight.color.copy(s.hemiSky)
+    this.hemiLight.groundColor.copy(s.hemiGround)
+    this.hemiLight.intensity = s.hemiIntensity
+
+    this.windowFillLight.color.copy(s.windowFillColor)
+    this.windowFillLight.intensity = s.windowFillIntensity
+    this.ceilingBounce.intensity = s.ceilingBounceIntensity
+
+    this.daySkyMat.color.copy(s.daySkyTint)
+    this.daySkyMat.opacity = s.daySkyOpacity
+    this.nightSkyMat.opacity = s.nightSkyOpacity
+    this.windowGlassMat.color.copy(s.windowGlassTint)
+    this.sunRayMat.opacity = s.sunRayOpacity
+    this.dustMat.opacity = s.dustOpacity
+
+    this.deskSpot.intensity = 1.95 * s.practicalLampBoost
+    this.deskShadeMat.emissiveIntensity = 0.78 * s.practicalLampBoost
+    this.sconceLight.intensity = 0.55 * s.practicalLampBoost
+    this.sconceBulbMat.emissiveIntensity = 0.55 * s.practicalLampBoost
+
+    for (const sp of this.gallerySpotLights) {
+      sp.intensity = s.gallerySpotIntensity
+    }
+    for (const lamp of this.placedLamps) {
+      lamp.frontMat.emissiveIntensity = 1.18 * s.lampEmissiveScale
+    }
+
+    this.renderer.toneMappingExposure = s.exposure
+  }
+
+  /* ==========================================================================
+   * 射线点击与渲染循环
+   * ========================================================================== */
+
+  private onPointerDown = (e: PointerEvent): void => {
+    this.pointerDown.set(e.clientX, e.clientY)
+  }
+
+  private onPointerUp = (e: PointerEvent): void => {
+    const dist = Math.hypot(e.clientX - this.pointerDown.x, e.clientY - this.pointerDown.y)
+    if (dist > 6) return // 忽略拖拽旋转操作
+
+    const rect = this.renderer.domElement.getBoundingClientRect()
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    )
+    this.raycaster.setFromCamera(ndc, this.camera)
+    const hits = this.raycaster.intersectObjects(
+      [this.workbenchGroup, this.galleryGroup, this.animateBoardGroup, this.doorGroup],
+      true,
+    )
+    if (hits.length === 0) return
+
+    let obj: THREE.Object3D | null = hits[0].object
+    let foundLampId: string | null = null
+    let foundHotspot: StudioZone | null = null
+    while (obj) {
+      if (!foundLampId && typeof obj.userData.lampId === 'string') {
+        foundLampId = obj.userData.lampId
+      }
+      if (!foundHotspot && typeof obj.userData.hotspot === 'string') {
+        foundHotspot = obj.userData.hotspot as StudioZone
+      }
+      obj = obj.parent
+    }
+
+    if (foundLampId) {
+      this.focusZone('workbench')
+      this.callbacks.onZoneFocus?.('workbench')
+      this.callbacks.onLampClick?.(foundLampId)
+      return
+    }
+
+    if (foundHotspot === 'door') {
+      this.focusZone('door')
+      this.callbacks.onZoneFocus?.('door')
+      this.callbacks.onDoorClick?.()
+    } else if (foundHotspot) {
+      this.focusZone(foundHotspot)
+      this.callbacks.onZoneFocus?.(foundHotspot)
+    }
+  }
+
+  private bindPointerEvents(): void {
+    this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown)
+    this.renderer.domElement.addEventListener('pointerup', this.onPointerUp)
+  }
+
+  private handleResize(): void {
+    if (this.disposed) return
+    const w = this.container.clientWidth || window.innerWidth
+    const h = Math.max(this.container.clientHeight || window.innerHeight, 1)
+    this.camera.aspect = w / h
+    this.camera.updateProjectionMatrix()
+    this.renderer.setSize(w, h)
+  }
+
+  private autoSyncAccum = 0
+
+  private animate = (): void => {
+    if (this.disposed) return
+    this.rafId = requestAnimationFrame(this.animate)
+
+    const dt = Math.min(this.clock.getDelta(), 0.05)
+    const t = this.clock.elapsedTime
+
+    // 24 小时自然时间流动
+    if (this.timeEnabled && this.timeAutoCycle) {
+      this.currentMinutes = (this.currentMinutes + dt * this.minutesPerSecond) % 1440
+      this.lastSnapshot = evaluateStudioLighting(this.currentMinutes, true)
+      this.applyLightingSnapshot(this.lastSnapshot)
+
+      this.autoSyncAccum += dt
+      if (this.autoSyncAccum >= 0.15) {
+        this.autoSyncAccum = 0
+        this.callbacks.onTimeAutoAdvance?.(this.currentMinutes)
+      }
+    }
+
+    // 相机平滑过渡
+    if (this.camLerp) {
+      this.camLerp.t = Math.min(1, this.camLerp.t + dt * 1.5)
+      const ease = 1 - Math.pow(1 - this.camLerp.t, 3)
+      this.camera.position.lerpVectors(this.camLerp.startPos, this.camLerp.endPos, ease)
+      this.controls.target.lerpVectors(this.camLerp.startTarget, this.camLerp.endTarget, ease)
+      if (this.camLerp.t >= 1) this.camLerp = null
+    }
+
+    // 工作台纸雕灯自然暖光微呼吸（随昼夜自适应强度平滑变化）
+    for (const lamp of this.placedLamps) {
+      const flicker = 0.95 + 0.05 * Math.sin(t * 3.8 + lamp.phase) + 0.02 * Math.sin(t * 8.5 + lamp.phase)
+      lamp.pointLight.intensity =
+        lamp.baseLightIntensity * this.lastSnapshot.lampAdaptiveIntensity * flicker
+    }
+
+    // 窗外竹林微风摇曳
+    for (const stalk of this.bambooStalks) {
+      const base = stalk.userData.baseRotZ as number
+      const phase = stalk.userData.phase as number
+      stalk.rotation.z = base + Math.sin(t * 0.85 + phase) * 0.018
+    }
+
+    // 漂浮金色光尘
+    const posAttr = this.dustGeo.getAttribute('position') as THREE.BufferAttribute
+    for (let i = 0; i < posAttr.count; i++) {
+      const py = posAttr.getY(i) + dt * 0.024
+      posAttr.setY(i, py > 2.85 ? 0.45 : py)
+      posAttr.setX(i, posAttr.getX(i) + Math.sin(t * 0.5 + this.dustPhases[i]) * dt * 0.011)
+    }
+    posAttr.needsUpdate = true
+
+    // 驱动「剪纸动起来」展板 GIF 实时帧更新
+    for (const tile of this.animatedTiles) {
+      if (tile.player.update(dt, t)) {
+        tile.texture.needsUpdate = true
+      }
+    }
+
+    this.controls.update()
+    this.camera.position.x = THREE.MathUtils.clamp(this.camera.position.x, LEFT_X + 0.35, RIGHT_X - 0.35)
+    this.camera.position.y = THREE.MathUtils.clamp(this.camera.position.y, 0.45, ROOM_H - 0.36)
+    this.camera.position.z = THREE.MathUtils.clamp(this.camera.position.z, BACK_Z + 0.35, FRONT_Z - 0.35)
+
+    this.renderer.render(this.scene, this.camera)
+  }
+
+  private clearObject3D(group: THREE.Object3D): void {
+    while (group.children.length > 0) {
+      const child = group.children[0]
+      group.remove(child)
+      child.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose()
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
+          for (const m of mats) {
+            if ('map' in m && m.map) (m.map as THREE.Texture).dispose()
+            if ('emissiveMap' in m && m.emissiveMap) (m.emissiveMap as THREE.Texture).dispose()
+            m.dispose()
+          }
+        }
+      })
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true
+    cancelAnimationFrame(this.rafId)
+    this.resizeObserver.disconnect()
+    this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown)
+    this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp)
+    for (const tile of this.animatedTiles) {
+      tile.player.dispose()
+      tile.texture.dispose()
+    }
+    this.animatedTiles = []
+    this.clearObject3D(this.placedLampsGroup)
+    this.clearObject3D(this.galleryDynamicGroup)
+    this.controls.dispose()
+    this.renderer.dispose()
+    this.renderer.domElement.remove()
+  }
+}
