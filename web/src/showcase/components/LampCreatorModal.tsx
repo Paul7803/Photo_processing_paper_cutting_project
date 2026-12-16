@@ -71,34 +71,34 @@ const LIGHT_MOOD_PRESETS: Array<{
   pointColor: string
 }> = [
   {
-    name: '靛夜暖橙',
-    style: 'gradient',
-    color: '#e87830',
-    top: '#1b1448',
-    bottom: '#e66c2c',
-    bands: ['#191445', '#9e4742', '#ffbf5e'],
-    pointKind: 'sun',
-    pointColor: '#fff1bc',
-  },
-  {
-    name: '古阁金辉',
+    name: '盛世金阁',
     style: 'gradient',
     color: '#f2a442',
-    top: '#4a2414',
-    bottom: '#ffd076',
-    bands: ['#3b1c0f', '#bd6628', '#ffe3a1'],
+    top: '#542612',
+    bottom: '#ffd26e',
+    bands: ['#3b1a0c', '#c96b24', '#ffe598'],
     pointKind: 'sun',
-    pointColor: '#fff8d4',
+    pointColor: '#fff6cc',
+  },
+  {
+    name: '紫金灵鹿',
+    style: 'gradient',
+    color: '#e8a838',
+    top: '#4c38a8',
+    bottom: '#ffd038',
+    bands: ['#3c2b8f', '#b46288', '#ffd84a'],
+    pointKind: 'sun',
+    pointColor: '#fff5c8',
   },
   {
     name: '青岚月白',
     style: 'gradient',
     color: '#6e90c8',
-    top: '#0c122c',
-    bottom: '#4c739e',
-    bands: ['#0b1026', '#2c4878', '#a6cbe8'],
+    top: '#0c1534',
+    bottom: '#5680ad',
+    bands: ['#0a1129', '#2b4a7a', '#b6d5f2'],
     pointKind: 'moon',
-    pointColor: '#e8f3ff',
+    pointColor: '#eaf4ff',
   },
   {
     name: '朱砂绛韵',
@@ -117,6 +117,16 @@ function createInitialDraft(existing: PaperCutLamp | null): PaperCutLamp {
     return structuredClone(existing)
   }
   const preset = buildPresetLampLayers('palace-bridge')
+  const lighting = createDefaultLampLighting()
+  lighting.areaStyle = 'gradient'
+  lighting.areaGradientTop = '#542612'
+  lighting.areaGradientBottom = '#ffd26e'
+  lighting.pointKind = 'sun'
+  lighting.pointX = 0.54
+  lighting.pointY = 0.42
+  lighting.pointRadius = 0.24
+  lighting.shadowDepth = 1.1
+  lighting.rimLightIntensity = 0.95
   return {
     id: `lamp_${Date.now().toString(36)}`,
     name: '未命名纸雕灯',
@@ -126,13 +136,13 @@ function createInitialDraft(existing: PaperCutLamp | null): PaperCutLamp {
     aspectRatio: preset.width / preset.height,
     sourceDataUrl: preset.sourceDataUrl,
     layerMode: 'depth',
-    frameColor: 'walnut',
-    lighting: createDefaultLampLighting(),
-    background: 'stars',
-    foreground: 'pine',
+    frameColor: 'obsidian',
+    lighting,
+    background: 'none',
+    foreground: 'canopy',
     layers: preset.layers,
     backendSplit: false,
-    splitNote: '已加载示范三层纸雕，可上传任意图片替换',
+    splitNote: '已加载精装四层纸雕示范，可上传任意图片替换',
   }
 }
 
@@ -312,22 +322,58 @@ export function LampCreatorModal() {
     setSourcePattern(null)
     setDepthMapDataUrl(undefined)
     setTargetLayerCount(built.layers.length)
-    setDraft((prev) => ({
-      ...prev,
-      name: `${meta.title} · 纸雕灯`,
-      width: built.width,
-      height: built.height,
-      aspectRatio: built.width / built.height,
-      sourceDataUrl: built.sourceDataUrl,
-      layerMode: 'depth',
-      layers: built.layers,
-      backendSplit: false,
-      splitNote: `已载入「${meta.title}」三层非遗示范构图`,
-      lighting: {
+    setDraft((prev) => {
+      const nextLighting = {
         ...prev.lighting,
         activeInterLayerIndex: Math.min(prev.lighting.activeInterLayerIndex, built.layers.length - 1),
-      },
-    }))
+      }
+      let nextFrame = prev.frameColor
+      let nextFg = prev.foreground
+      let nextBg = prev.background
+      if (key === 'forest-deer') {
+        // 匹配图3：紫蓝到暖金的深邃林鹿洞谷光影
+        nextLighting.areaStyle = 'gradient'
+        nextLighting.areaGradientTop = '#4c38a8'
+        nextLighting.areaGradientBottom = '#ffd038'
+        nextLighting.pointKind = 'sun'
+        nextLighting.pointX = 0.5
+        nextLighting.pointY = 0.68
+        nextLighting.pointRadius = 0.26
+        nextLighting.shadowDepth = 1.15
+        nextFrame = 'obsidian'
+        nextFg = 'none'
+        nextBg = 'none'
+      } else if (key === 'palace-bridge') {
+        // 匹配图2：暖金宫殿廊桥精装效果
+        nextLighting.areaStyle = 'gradient'
+        nextLighting.areaGradientTop = '#542612'
+        nextLighting.areaGradientBottom = '#ffd26e'
+        nextLighting.pointKind = 'sun'
+        nextLighting.pointX = 0.54
+        nextLighting.pointY = 0.42
+        nextLighting.pointRadius = 0.24
+        nextLighting.shadowDepth = 1.1
+        nextFrame = 'obsidian'
+        nextFg = 'canopy'
+        nextBg = 'none'
+      }
+      return {
+        ...prev,
+        name: `${meta.title} · 纸雕灯`,
+        width: built.width,
+        height: built.height,
+        aspectRatio: built.width / built.height,
+        sourceDataUrl: built.sourceDataUrl,
+        layerMode: 'depth',
+        frameColor: nextFrame,
+        foreground: nextFg,
+        background: nextBg,
+        layers: built.layers,
+        backendSplit: false,
+        splitNote: `已载入「${meta.title}」${built.layers.length} 层精装示范构图`,
+        lighting: nextLighting,
+      }
+    })
   }
 
   const handleLayerModeChange = async (nextMode: LampLayerMode) => {

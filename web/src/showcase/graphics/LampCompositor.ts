@@ -1,14 +1,16 @@
 /**
- * 纸雕灯物理光影合成器（LampCompositor）。
+ * 纸雕灯物理光影合成器（LampCompositor · 精装升级版）。
  *
- * 严格对标设计图（背板与光源层、层间阴影、微观光影质感与防失真）实现纸雕灯的核心光学质感：
- * 1. 背板光源层：支持面光源（纯色 / 冷暖双色渐变 / 三色分层）+ 可共存的点光源（太阳/月亮，自由定位）+ 漫反射光晕；
- * 2. 单层夹层发光模式：支持将隐形发光片置于任意第 k 层之下，产生该层强溢光与向前后相邻层自然衰减的散射效果；
- * 3. 前深后浅透光控制：远景纸层高透光暖亮、中景温润琥珀、近景极深剪影，符合真实背光穿透规律；
- * 4. 激光切面边缘溢光（Rim Light）+ 边缘柔和光晕（Edge Bloom）；
- * 5. 特种手工宣纸纤维肌理叠加（Paper Fiber），彻底消除廉价数码塑料感；
- * 6. 层间定向投影（Inter-layer Drop Shadow），依据光源位置偏移投影方向，营造真实物理厚度感；
- * 7. 可选背景层（星空镂空 / 精致微光烟花）与可选前景帧景层（松枝 / 竹叶 / 繁枝拱门）。
+ * 物理光学模型升级（对标实物纸雕灯效果）：
+ * 1. 【真实背光采样 + Beer-Lambert 透光衰减】：
+ *    所有纸层本质上都是同一种素白特种宣纸/艺术卡纸，而非生硬涂色的色块。
+ *    每一层在像素 (x, y) 处的可见色彩与明度，均由真实 2D 背板光场（含面光源渐变/色带 + 太阳/月亮）
+ *    经过柔和散射后，按该层的 Z 轴物理透光率 T(d) 逐通道衰减计算得出，彻底杜绝层间色彩割裂感；
+ * 2. 【激光切面微高光与边缘溢光（Rim Light & Edge Bloom）】：
+ *    识别 1~3px 切割轮廓边界，采集局部背光色叠加切面暖光，呈现真实激光雕刻的通透边缘；
+ * 3. 【真实高斯柔化层间阴影（Soft Cast Shadow）】：
+ *    通过离屏高斯模糊为每一层生成柔和定向阴影，赋予肉眼可见的纸张厚度与前后景纵深；
+ * 4. 【疏离清雅的远空细烟花】与【精细中式花叶前景（古松针簇 / 竹节修竹 / 繁枝镂空树冠）】。
  */
 
 import { loadHtmlImage } from '../input/PatternInputAdapter'
@@ -17,7 +19,6 @@ import type {
   LampForegroundEffect,
   LampFrameColor,
   LampLightingConfig,
-  LampPaperLayer,
   PaperCutLamp,
 } from '../types'
 import {
@@ -40,27 +41,27 @@ export const FRAME_FINISH_PALETTE: Record<
 > = {
   obsidian: {
     label: '曜石黑',
-    baseHex: '#1b1a19',
-    accentHex: '#2f2d2b',
-    innerHex: '#121010',
-    cssBorder: '#1f1d1c',
-    roughness: 0.42,
+    baseHex: '#181615',
+    accentHex: '#2b2826',
+    innerHex: '#100e0d',
+    cssBorder: '#1b1918',
+    roughness: 0.4,
   },
   walnut: {
     label: '胡桃棕',
-    baseHex: '#523220',
-    accentHex: '#6c442d',
-    innerHex: '#2b190f',
-    cssBorder: '#4f301e',
-    roughness: 0.48,
+    baseHex: '#4f301e',
+    accentHex: '#69422b',
+    innerHex: '#26150c',
+    cssBorder: '#4c2e1c',
+    roughness: 0.46,
   },
   ivory: {
     label: '素雅白',
     baseHex: '#ebe4d8',
     accentHex: '#f6f1e8',
-    innerHex: '#d5cbb9',
+    innerHex: '#d2c7b4',
     cssBorder: '#e5ddd0',
-    roughness: 0.52,
+    roughness: 0.5,
   },
 }
 
@@ -80,8 +81,14 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v))
 }
 
+function mixHex(a: string, b: string, t: number): string {
+  const [ar, ag, ab] = hexToRgb(a)
+  const [br, bg, bb] = hexToRgb(b)
+  return `rgb(${Math.round(lerp(ar, br, t))}, ${Math.round(lerp(ag, bg, t))}, ${Math.round(lerp(ab, bb, t))})`
+}
+
 /**
- * 渲染背板光源层画布（支持面光源纯色/渐变/分层 + 点光源太阳/月亮共存 + 漫反射光晕）。
+ * 渲染背板光源层画布（面光源纯色/冷暖渐变/三色分层 + 可共存的点光源太阳/月亮 + 柔和灯箱漫反射）。
  */
 export function renderBackplateCanvas(
   lighting: LampLightingConfig,
@@ -91,91 +98,91 @@ export function renderBackplateCanvas(
 ): HTMLCanvasElement {
   const { canvas, ctx } = makeOffscreenCanvas(width, height)
 
-  // 底层微弱暗底，避免完全黑死
-  ctx.fillStyle = '#0d090f'
+  ctx.fillStyle = '#0c0910'
   ctx.fillRect(0, 0, width, height)
 
   const areaStrength = clamp(lighting.areaIntensity * ambientScale, 0, 2.2)
+  const modeFactor = lighting.mode === 'interlayer' ? 0.28 + lighting.scatterStrength * 0.22 : 1.0
 
-  // 1. 面光源（在背板模式下全力输出；在夹层模式下弱化为底腔环境余晖）
-  const modeFactor = lighting.mode === 'interlayer' ? 0.24 + lighting.scatterStrength * 0.22 : 1.0
+  // 1. 面光源
   if (lighting.areaEnabled) {
     ctx.save()
-    ctx.globalAlpha = clamp(0.85 * areaStrength * modeFactor, 0.08, 1)
+    ctx.globalAlpha = clamp(0.92 * areaStrength * modeFactor, 0.1, 1)
     if (lighting.areaStyle === 'solid') {
       ctx.fillStyle = lighting.areaColor
       ctx.fillRect(0, 0, width, height)
     } else if (lighting.areaStyle === 'gradient') {
       const grad = ctx.createLinearGradient(0, 0, 0, height)
       grad.addColorStop(0, lighting.areaGradientTop)
-      grad.addColorStop(0.58, mixHex(lighting.areaGradientTop, lighting.areaGradientBottom, 0.56))
+      grad.addColorStop(0.54, mixHex(lighting.areaGradientTop, lighting.areaGradientBottom, 0.54))
       grad.addColorStop(1, lighting.areaGradientBottom)
       ctx.fillStyle = grad
       ctx.fillRect(0, 0, width, height)
     } else {
-      // 颜色分层（三段柔和过渡色带，模拟多色灯带分段打光）
+      // 三段顺滑色带（如顶部紫蓝、中部珊瑚粉、底部暖金）
       const [c0, c1, c2] = lighting.areaBandColors
       const grad = ctx.createLinearGradient(0, 0, 0, height)
       grad.addColorStop(0, c0)
-      grad.addColorStop(0.32, c0)
-      grad.addColorStop(0.42, c1)
-      grad.addColorStop(0.66, c1)
-      grad.addColorStop(0.76, c2)
+      grad.addColorStop(0.28, c0)
+      grad.addColorStop(0.5, c1)
+      grad.addColorStop(0.72, c2)
       grad.addColorStop(1, c2)
       ctx.fillStyle = grad
       ctx.fillRect(0, 0, width, height)
     }
 
-    // 中心柔和灯箱漫反射提亮
+    // 柔和内腔发光提亮（模拟真实灯箱中下部的柔光均光板）
     const diffuse = ctx.createRadialGradient(
       width * 0.5,
-      height * 0.55,
-      Math.min(width, height) * 0.04,
+      height * 0.54,
+      Math.min(width, height) * 0.05,
       width * 0.5,
-      height * 0.55,
-      Math.max(width, height) * 0.72,
+      height * 0.54,
+      Math.max(width, height) * 0.74,
     )
-    diffuse.addColorStop(0, `rgba(255, 240, 204, ${clamp(0.34 * lighting.scatterStrength, 0, 0.55)})`)
-    diffuse.addColorStop(1, 'rgba(0, 0, 0, 0.22)')
+    diffuse.addColorStop(0, `rgba(255, 246, 218, ${clamp(0.36 * lighting.scatterStrength, 0, 0.58)})`)
+    diffuse.addColorStop(0.65, `rgba(255, 224, 170, ${clamp(0.1 * lighting.scatterStrength, 0, 0.22)})`)
+    diffuse.addColorStop(1, 'rgba(0, 0, 0, 0.24)')
     ctx.fillStyle = diffuse
     ctx.fillRect(0, 0, width, height)
     ctx.restore()
   }
 
-  // 2. 点光源（太阳 / 月亮，可与面光源共存，带核心高亮 + 多阶漫反射光晕）
+  // 2. 点光源（太阳 / 月亮，可与面光源共存）
   if (lighting.pointKind !== 'none') {
     const px = clamp(lighting.pointX, 0.06, 0.94) * width
     const py = clamp(lighting.pointY, 0.06, 0.94) * height
     const minSide = Math.min(width, height)
-    const coreR = minSide * clamp(lighting.pointRadius * 0.42, 0.035, 0.18)
-    const scatterR = minSide * clamp(lighting.pointRadius * 2.55 * (0.6 + lighting.scatterStrength * 0.5), 0.18, 0.95)
-    const ptInt = clamp(lighting.pointIntensity * ambientScale * (lighting.mode === 'interlayer' ? 0.55 : 1), 0.1, 2.0)
-
+    const coreR = minSide * clamp(lighting.pointRadius * 0.42, 0.035, 0.17)
+    const scatterR = minSide * clamp(lighting.pointRadius * 2.75 * (0.62 + lighting.scatterStrength * 0.52), 0.2, 0.98)
+    const ptInt = clamp(
+      lighting.pointIntensity * ambientScale * (lighting.mode === 'interlayer' ? 0.55 : 1),
+      0.1,
+      2.0,
+    )
     const [pr, pg, pb] =
-      lighting.pointKind === 'moon' ? [225, 239, 255] : hexToRgb(lighting.pointColor)
+      lighting.pointKind === 'moon' ? [220, 236, 255] : hexToRgb(lighting.pointColor)
 
-    // 大范围漫反射散射光晕
     ctx.save()
     ctx.globalCompositeOperation = 'screen'
-    const halo = ctx.createRadialGradient(px, py, coreR * 0.4, px, py, scatterR)
+    const halo = ctx.createRadialGradient(px, py, coreR * 0.35, px, py, scatterR)
     halo.addColorStop(0, `rgba(255, 255, 248, ${clamp(0.95 * ptInt, 0, 1)})`)
-    halo.addColorStop(0.24, `rgba(${pr}, ${pg}, ${pb}, ${clamp(0.76 * ptInt, 0, 1)})`)
-    halo.addColorStop(0.58, `rgba(${pr}, ${pg}, ${pb}, ${clamp(0.28 * ptInt * lighting.scatterStrength, 0, 0.75)})`)
+    halo.addColorStop(0.22, `rgba(${pr}, ${pg}, ${pb}, ${clamp(0.76 * ptInt, 0, 1)})`)
+    halo.addColorStop(0.56, `rgba(${pr}, ${pg}, ${pb}, ${clamp(0.28 * ptInt * lighting.scatterStrength, 0, 0.72)})`)
     halo.addColorStop(1, `rgba(${pr}, ${pg}, ${pb}, 0)`)
     ctx.fillStyle = halo
     ctx.fillRect(0, 0, width, height)
 
-    // 太阳/月亮实心发光盘
     const disc = ctx.createRadialGradient(px, py, 0, px, py, coreR * 1.15)
     if (lighting.pointKind === 'moon') {
       disc.addColorStop(0, '#ffffff')
       disc.addColorStop(0.75, '#eaf4ff')
-      disc.addColorStop(0.95, 'rgba(210, 232, 255, 0.85)')
+      disc.addColorStop(0.96, 'rgba(210, 232, 255, 0.85)')
       disc.addColorStop(1, 'rgba(210, 232, 255, 0)')
     } else {
-      disc.addColorStop(0, '#fffff4')
-      disc.addColorStop(0.62, '#fff0b8')
-      disc.addColorStop(0.92, `rgba(${pr}, ${pg}, ${pb}, 0.88)`)
+      disc.addColorStop(0, '#fffff5')
+      disc.addColorStop(0.62, '#fff1be')
+      disc.addColorStop(0.92, `rgba(${pr}, ${pg}, ${pb}, 0.85)`)
       disc.addColorStop(1, `rgba(${pr}, ${pg}, ${pb}, 0)`)
     }
     ctx.fillStyle = disc
@@ -185,14 +192,30 @@ export function renderBackplateCanvas(
     ctx.restore()
   }
 
-  // 叠加极细微磨砂背板质感
-  applyPaperFiberOverlay(ctx, width, height, lighting.paperFiberStrength * 0.25)
-
+  applyPaperFiberOverlay(ctx, width, height, lighting.paperFiberStrength * 0.2)
   return canvas
 }
 
 /**
- * 渲染单层夹层发光片（用于 `mode === 'interlayer'` 时直接置于某层剪纸后方的柔性发光膜）。
+ * 构建经过柔和散射模糊的 2D 光场像素数组，供所有纸层实时采样当地背光色彩，
+ * 让纸雕灯的色彩随背板紫蓝/暖金/月白自然过渡、浑然一体。
+ */
+export function buildDiffusedLightField(
+  backplateCanvas: HTMLCanvasElement,
+  scatterStrength: number,
+): Uint8ClampedArray {
+  const w = backplateCanvas.width
+  const h = backplateCanvas.height
+  const { canvas, ctx } = makeOffscreenCanvas(w, h)
+  const blurPx = Math.max(4, Math.round(Math.min(w, h) * 0.038 * (0.55 + scatterStrength * 0.65)))
+  ctx.filter = `blur(${blurPx}px)`
+  ctx.drawImage(backplateCanvas, 0, 0, w, h)
+  ctx.filter = 'none'
+  return ctx.getImageData(0, 0, w, h).data
+}
+
+/**
+ * 渲染单层夹层发光片（用于 `mode === 'interlayer'` 时置于目标纸层正下方）。
  */
 export function renderInterLayerEmitterCanvas(
   lighting: LampLightingConfig,
@@ -203,31 +226,39 @@ export function renderInterLayerEmitterCanvas(
   const { canvas, ctx } = makeOffscreenCanvas(width, height)
   ctx.clearRect(0, 0, width, height)
 
-  const [r, g, b] =
-    lighting.areaStyle === 'solid'
-      ? hexToRgb(lighting.areaColor)
-      : lighting.areaStyle === 'gradient'
-        ? hexToRgb(lighting.areaGradientBottom)
-        : hexToRgb(lighting.areaBandColors[2])
+  const back = renderBackplateCanvas(
+    { ...lighting, mode: 'backplate' },
+    width,
+    height,
+    ambientScale * 1.08,
+  )
+  ctx.save()
+  ctx.globalAlpha = 0.88
+  ctx.drawImage(back, 0, 0)
+  ctx.restore()
 
-  const cx = lighting.pointKind !== 'none' ? lighting.pointX * width : width * 0.5
-  const cy = lighting.pointKind !== 'none' ? lighting.pointY * height : height * 0.52
-  const maxR = Math.max(width, height) * 0.72
-  const intensity = clamp(lighting.areaIntensity * ambientScale, 0.2, 1.8)
-
-  const grad = ctx.createRadialGradient(cx, cy, Math.min(width, height) * 0.05, cx, cy, maxR)
-  grad.addColorStop(0, `rgba(255, 250, 228, ${clamp(0.92 * intensity, 0, 1)})`)
-  grad.addColorStop(0.4, `rgba(${r}, ${g}, ${b}, ${clamp(0.74 * intensity, 0, 0.92)})`)
-  grad.addColorStop(0.82, `rgba(${r}, ${g}, ${b}, ${clamp(0.32 * intensity, 0, 0.55)})`)
-  grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0.08)`)
-  ctx.fillStyle = grad
+  // 柔和边缘渐隐，让夹层光带像真实的隐形柔性导光膜
+  const mask = ctx.createRadialGradient(
+    width * 0.5,
+    height * 0.5,
+    Math.min(width, height) * 0.2,
+    width * 0.5,
+    height * 0.5,
+    Math.max(width, height) * 0.68,
+  )
+  mask.addColorStop(0, 'rgba(0,0,0,0)')
+  mask.addColorStop(1, 'rgba(0,0,0,0.42)')
+  ctx.globalCompositeOperation = 'destination-out'
+  ctx.fillStyle = mask
   ctx.fillRect(0, 0, width, height)
 
   return canvas
 }
 
 /**
- * 渲染可选背景装饰层（星空微孔 / 精致细丝烟花），背景透明，仅叠加精致光点。
+ * 渲染可选背景装饰层：
+ * - `stars`     : 细碎克制的针孔星幕；
+ * - `fireworks` : 疏离清雅的远空细丝烟花（仅 3 朵远景小烟花，留白充足，细星芒无厚重光斑）。
  */
 export function renderBackgroundDecorationCanvas(
   effect: LampBackgroundEffect,
@@ -237,78 +268,88 @@ export function renderBackgroundDecorationCanvas(
   if (effect === 'none') return null
   const { canvas, ctx } = makeOffscreenCanvas(width, height)
   ctx.clearRect(0, 0, width, height)
-  const rand = createSeededRandom(effect === 'stars' ? 1207 : 2088)
+  const rand = createSeededRandom(effect === 'stars' ? 1207 : 3199)
 
   if (effect === 'stars') {
-    // 细碎针孔星幕（参考图 image 2 的星空镂空幕布）
-    const count = Math.round((width * height) / 2200)
+    const count = Math.round((width * height) / 2600)
     for (let i = 0; i < count; i++) {
       const x = rand() * width
-      const y = rand() * height * 0.72
-      const r = 0.55 + Math.pow(rand(), 2.2) * 1.85
-      const alpha = 0.25 + rand() * 0.72
-      ctx.fillStyle = `rgba(255, 249, 232, ${alpha})`
+      const y = rand() * height * 0.68
+      const r = 0.45 + Math.pow(rand(), 2.5) * 1.55
+      const alpha = 0.22 + rand() * 0.68
+      ctx.fillStyle = `rgba(255, 250, 236, ${alpha})`
       ctx.beginPath()
       ctx.arc(x, y, r, 0, Math.PI * 2)
       ctx.fill()
 
-      if (r > 1.75) {
-        // 极细十字星芒
-        ctx.strokeStyle = `rgba(255, 248, 224, ${alpha * 0.55})`
-        ctx.lineWidth = 0.7
+      if (r > 1.55) {
+        ctx.strokeStyle = `rgba(255, 248, 228, ${alpha * 0.48})`
+        ctx.lineWidth = 0.6
         ctx.beginPath()
-        ctx.moveTo(x - r * 3.2, y)
-        ctx.lineTo(x + r * 3.2, y)
-        ctx.moveTo(x, y - r * 3.2)
-        ctx.lineTo(x, y + r * 3.2)
+        ctx.moveTo(x - r * 3.0, y)
+        ctx.lineTo(x + r * 3.0, y)
+        ctx.moveTo(x, y - r * 3.0)
+        ctx.lineTo(x, y + r * 3.0)
         ctx.stroke()
       }
     }
   } else if (effect === 'fireworks') {
-    // 较小较细的精致背景烟花（点缀在天空上部，细腻优雅不抢主体）
-    const bursts: Array<{ x: number; y: number; r: number; rays: number; hue: string }> = [
-      { x: width * 0.22, y: height * 0.23, r: Math.min(width, height) * 0.085, rays: 22, hue: '#ffe6a8' },
-      { x: width * 0.78, y: height * 0.2, r: Math.min(width, height) * 0.095, rays: 26, hue: '#ffd2a6' },
-      { x: width * 0.52, y: height * 0.15, r: Math.min(width, height) * 0.062, rays: 18, hue: '#fff2c8' },
-      { x: width * 0.36, y: height * 0.31, r: Math.min(width, height) * 0.052, rays: 16, hue: '#ffe0b5' },
-      { x: width * 0.68, y: height * 0.33, r: Math.min(width, height) * 0.058, rays: 18, hue: '#ffd8b0' },
+    // 疏离远空微光细烟花：仅 3 朵错落分布于高空，半径小、丝线极细、尾端微星点缀
+    const minSide = Math.min(width, height)
+    const bursts: Array<{ x: number; y: number; r: number; rays: number; tint: string }> = [
+      { x: width * 0.19, y: height * 0.2, r: minSide * 0.056, rays: 18, tint: '255, 236, 188' },
+      { x: width * 0.81, y: height * 0.24, r: minSide * 0.064, rays: 22, tint: '255, 222, 178' },
+      { x: width * 0.56, y: height * 0.14, r: minSide * 0.042, rays: 14, tint: '255, 244, 212' },
     ]
 
     for (const b of bursts) {
-      // 烟花微弱中心光晕
-      const g = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.r * 0.85)
-      g.addColorStop(0, 'rgba(255, 248, 220, 0.55)')
-      g.addColorStop(1, 'rgba(255, 210, 140, 0)')
-      ctx.fillStyle = g
+      // 极淡的中心微光点（拒绝大块发糊光斑）
+      ctx.fillStyle = `rgba(${b.tint}, 0.65)`
       ctx.beginPath()
-      ctx.arc(b.x, b.y, b.r * 0.85, 0, Math.PI * 2)
+      ctx.arc(b.x, b.y, 1.3, 0, Math.PI * 2)
       ctx.fill()
 
-      // 纤细放射状花丝与尾端星点
       for (let i = 0; i < b.rays; i++) {
-        const ang = (i / b.rays) * Math.PI * 2 + (rand() - 0.5) * 0.08
-        const len = b.r * (0.68 + rand() * 0.38)
+        const ang = (i / b.rays) * Math.PI * 2 + (rand() - 0.5) * 0.12
+        const len = b.r * (0.55 + rand() * 0.52)
+        const startDist = b.r * 0.18
+        const sx = b.x + Math.cos(ang) * startDist
+        const sy = b.y + Math.sin(ang) * startDist
         const ex = b.x + Math.cos(ang) * len
-        const ey = b.y + Math.sin(ang) * len + len * 0.14 // 微弱重力弧度
-        const mx = b.x + Math.cos(ang) * len * 0.55
-        const my = b.y + Math.sin(ang) * len * 0.55
+        const ey = b.y + Math.sin(ang) * len + len * 0.19 // 优雅自然下垂弧度
+        const mx = (sx + ex) * 0.5
+        const my = (sy + ey) * 0.5 - len * 0.05
 
-        const lg = ctx.createLinearGradient(b.x, b.y, ex, ey)
-        lg.addColorStop(0, 'rgba(255, 245, 210, 0.15)')
-        lg.addColorStop(0.65, b.hue)
-        lg.addColorStop(1, 'rgba(255, 246, 220, 0.92)')
+        const lg = ctx.createLinearGradient(sx, sy, ex, ey)
+        lg.addColorStop(0, `rgba(${b.tint}, 0.03)`)
+        lg.addColorStop(0.65, `rgba(${b.tint}, 0.42)`)
+        lg.addColorStop(1, `rgba(255, 252, 238, 0.88)`)
 
         ctx.strokeStyle = lg
-        ctx.lineWidth = 0.85
+        ctx.lineWidth = 0.6
         ctx.beginPath()
-        ctx.moveTo(b.x, b.y)
+        ctx.moveTo(sx, sy)
         ctx.quadraticCurveTo(mx, my, ex, ey)
         ctx.stroke()
 
-        // 末端极细金火花
-        ctx.fillStyle = 'rgba(255, 250, 230, 0.95)'
+        // 沿弧线撒落 2 颗极细火星微粒
+        for (const t of [0.72, 1.0]) {
+          const px = (1 - t) * (1 - t) * sx + 2 * (1 - t) * t * mx + t * t * ex
+          const py = (1 - t) * (1 - t) * sy + 2 * (1 - t) * t * my + t * t * ey
+          ctx.fillStyle = `rgba(255, 250, 235, ${t === 1 ? 0.92 : 0.48})`
+          ctx.beginPath()
+          ctx.arc(px, py, t === 1 ? 0.95 : 0.6, 0, Math.PI * 2)
+          ctx.fill()
+        }
+      }
+
+      // 少量飘散的远景微星尘
+      for (let s = 0; s < 7; s++) {
+        const a = rand() * Math.PI * 2
+        const d = b.r * (1.08 + rand() * 0.45)
+        ctx.fillStyle = `rgba(${b.tint}, ${0.22 + rand() * 0.35})`
         ctx.beginPath()
-        ctx.arc(ex, ey, 1.15, 0, Math.PI * 2)
+        ctx.arc(b.x + Math.cos(a) * d, b.y + Math.sin(a) * d + d * 0.14, 0.65, 0, Math.PI * 2)
         ctx.fill()
       }
     }
@@ -318,7 +359,10 @@ export function renderBackgroundDecorationCanvas(
 }
 
 /**
- * 渲染可选前景装饰层掩码（松枝 / 竹叶 / 繁枝拱门，克制分布在画面四角边缘，不喧宾夺主）。
+ * 渲染精细中式植物前景剪纸掩码（不喧宾夺主，精细激光镂空轮廓）：
+ * - `pine`   : 古松虬枝 + 根根分明的扇形松针簇 + 边角苔草；
+ * - `bamboo` : 带真实竹节的修长墨竹 + 尖细披针形“个/介”字竹叶群；
+ * - `canopy` : 灵感源自图2宫殿纸雕的繁枝细叶拱门 + 底部蕨草剪影。
  */
 export function renderForegroundMaskCanvas(
   effect: LampForegroundEffect,
@@ -335,223 +379,281 @@ export function renderForegroundMaskCanvas(
   ctx.lineJoin = 'round'
 
   const m = Math.min(width, height)
-  const b = Math.round(m * 0.025)
+  const b = Math.round(m * 0.024)
   ctx.fillRect(0, 0, width, b)
   ctx.fillRect(0, height - b, width, b)
   ctx.fillRect(0, 0, b, height)
   ctx.fillRect(width - b, 0, b, height)
 
+  /** 绘制精细扇形松针簇（13根细松针呈工笔扇面散开） */
+  const drawPineNeedleFan = (cx: number, cy: number, radius: number, baseAngle: number, spread = 1.65) => {
+    const needles = 13
+    ctx.save()
+    ctx.translate(cx, cy)
+    for (let i = 0; i < needles; i++) {
+      const t = i / (needles - 1) - 0.5
+      const ang = baseAngle + t * spread
+      const len = radius * (0.76 + (1 - Math.abs(t) * 1.4) * 0.34)
+      ctx.lineWidth = Math.max(1.2, m * 0.0042)
+      ctx.beginPath()
+      ctx.moveTo(0, 0)
+      ctx.lineTo(Math.cos(ang) * len, Math.sin(ang) * len)
+      ctx.stroke()
+    }
+    // 针簇基部实心承托，防断针
+    ctx.beginPath()
+    ctx.arc(0, 0, radius * 0.16, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.restore()
+  }
+
+  /** 绘制单片尖细柳叶/竹叶 */
+  const drawPointedLeaf = (x: number, y: number, len: number, thick: number, angle: number) => {
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.rotate(angle)
+    ctx.beginPath()
+    ctx.moveTo(0, 0)
+    ctx.quadraticCurveTo(len * 0.42, -thick, len, 0)
+    ctx.quadraticCurveTo(len * 0.42, thick, 0, 0)
+    ctx.fill()
+    ctx.restore()
+  }
+
+  /** 绘制精致底部细蕨草丛 */
+  const drawCornerGrass = (flipX: number) => {
+    ctx.save()
+    ctx.translate(flipX < 0 ? width : 0, height)
+    ctx.scale(flipX, 1)
+    const blades: [number, number, number, number][] = [
+      [width * 0.03, -m * 0.12, width * 0.09, -m * 0.14],
+      [width * 0.06, -m * 0.09, width * 0.13, -m * 0.09],
+      [width * 0.09, -m * 0.07, width * 0.17, -m * 0.05],
+      [width * 0.02, -m * 0.16, width * 0.06, -m * 0.19],
+    ]
+    for (const [bx, by, tx, ty] of blades) {
+      ctx.beginPath()
+      ctx.moveTo(bx - 3, 0)
+      ctx.quadraticCurveTo(bx, by * 0.6, tx, ty)
+      ctx.quadraticCurveTo(bx + 4, by * 0.45, bx + 5, 0)
+      ctx.closePath()
+      ctx.fill()
+    }
+    ctx.restore()
+  }
+
   if (effect === 'pine') {
-    // 两侧上角探出的清雅松枝
-    const drawPineCorner = (flipX: number) => {
+    const drawPineCorner = (flipX: number, yShift: number) => {
       ctx.save()
       ctx.translate(flipX < 0 ? width : 0, 0)
       ctx.scale(flipX, 1)
-      ctx.lineWidth = m * 0.022
+
+      // 遒劲曲折主干（由粗渐细）
+      ctx.lineWidth = m * 0.02
       ctx.beginPath()
-      ctx.moveTo(0, height * 0.24)
-      ctx.quadraticCurveTo(width * 0.08, height * 0.14, width * 0.22, height * 0.11)
-      ctx.moveTo(width * 0.05, height * 0.18)
-      ctx.quadraticCurveTo(width * 0.13, height * 0.2, width * 0.19, height * 0.23)
+      ctx.moveTo(0, height * (0.28 + yShift))
+      ctx.bezierCurveTo(
+        width * 0.05,
+        height * (0.2 + yShift),
+        width * 0.09,
+        height * (0.14 + yShift),
+        width * 0.19,
+        height * (0.12 + yShift),
+      )
       ctx.stroke()
 
-      const needles: [number, number, number, number][] = [
-        [width * 0.12, height * 0.12, m * 0.075, m * 0.024],
-        [width * 0.21, height * 0.1, m * 0.068, m * 0.022],
-        [width * 0.18, height * 0.22, m * 0.055, m * 0.019],
-        [width * 0.06, height * 0.08, m * 0.062, m * 0.022],
-      ]
-      for (const [nx, ny, rx, ry] of needles) {
-        ctx.beginPath()
-        ctx.ellipse(nx, ny, rx, ry, -0.15, 0, Math.PI * 2)
-        ctx.fill()
-      }
+      // 分叉细枝
+      ctx.lineWidth = m * 0.011
+      ctx.beginPath()
+      ctx.moveTo(width * 0.15, height * (0.13 + yShift))
+      ctx.quadraticCurveTo(width * 0.22, height * (0.1 + yShift), width * 0.29, height * (0.11 + yShift))
+      ctx.moveTo(width * 0.08, height * (0.18 + yShift))
+      ctx.quadraticCurveTo(width * 0.14, height * (0.2 + yShift), width * 0.2, height * (0.22 + yShift))
+      ctx.moveTo(width * 0.03, height * (0.24 + yShift))
+      ctx.quadraticCurveTo(width * 0.06, height * (0.09 + yShift), width * 0.11, height * (0.05 + yShift))
+      ctx.stroke()
+
+      // 错落分布的精细松针扇簇
+      drawPineNeedleFan(width * 0.11, height * (0.06 + yShift), m * 0.052, -Math.PI * 0.45)
+      drawPineNeedleFan(width * 0.19, height * (0.11 + yShift), m * 0.056, -Math.PI * 0.48)
+      drawPineNeedleFan(width * 0.27, height * (0.11 + yShift), m * 0.048, -Math.PI * 0.4)
+      drawPineNeedleFan(width * 0.2, height * (0.22 + yShift), m * 0.044, -Math.PI * 0.35)
+      drawPineNeedleFan(width * 0.06, height * (0.12 + yShift), m * 0.048, -Math.PI * 0.55)
       ctx.restore()
     }
-    drawPineCorner(1)
-    drawPineCorner(-1)
+    drawPineCorner(1, 0)
+    drawPineCorner(-1, 0.02)
+    drawCornerGrass(1)
+    drawCornerGrass(-1)
   } else if (effect === 'bamboo') {
-    // 左右边缘轻盈细竹叶
     const drawBambooSide = (flipX: number) => {
       ctx.save()
       ctx.translate(flipX < 0 ? width : 0, 0)
       ctx.scale(flipX, 1)
-      ctx.lineWidth = m * 0.013
-      ctx.beginPath()
-      ctx.moveTo(width * 0.03, height)
-      ctx.quadraticCurveTo(width * 0.06, height * 0.55, width * 0.04, 0)
-      ctx.stroke()
 
-      const leaves: [number, number, number, number][] = [
-        [width * 0.06, height * 0.16, 0.35, m * 0.08],
-        [width * 0.05, height * 0.22, 0.72, m * 0.065],
-        [width * 0.06, height * 0.42, 0.45, m * 0.07],
-        [width * 0.05, height * 0.72, -0.35, m * 0.065],
-        [width * 0.06, height * 0.82, 0.25, m * 0.075],
+      // 主竹竿 + 真实竹节凸起
+      const culms: Array<{ x0: number; x1: number; w: number }> = [
+        { x0: width * 0.035, x1: width * 0.055, w: m * 0.011 },
+        { x0: width * 0.075, x1: width * 0.03, w: m * 0.008 },
       ]
-      for (const [lx, ly, rot, len] of leaves) {
-        ctx.save()
-        ctx.translate(lx, ly)
-        ctx.rotate(rot)
+      for (const c of culms) {
+        ctx.lineWidth = c.w
         ctx.beginPath()
-        ctx.moveTo(0, 0)
-        ctx.quadraticCurveTo(len * 0.5, -len * 0.15, len, 0)
-        ctx.quadraticCurveTo(len * 0.5, len * 0.15, 0, 0)
-        ctx.fill()
-        ctx.restore()
+        ctx.moveTo(c.x0, height)
+        ctx.quadraticCurveTo((c.x0 + c.x1) * 0.5 + width * 0.012, height * 0.52, c.x1, 0)
+        ctx.stroke()
+
+        // 竹节环 + 分枝与「个/介」字竹叶群
+        for (let n = 1; n <= 5; n++) {
+          const t = n / 6
+          const ny = height * (1 - t)
+          const nx = lerp(c.x0, c.x1, t) + Math.sin(t * Math.PI) * width * 0.006
+          // 竹节小凸起
+          ctx.lineWidth = c.w * 1.45
+          ctx.beginPath()
+          ctx.moveTo(nx - c.w * 0.7, ny)
+          ctx.lineTo(nx + c.w * 0.7, ny)
+          ctx.stroke()
+
+          if (n === 1 || n === 3 || n === 4 || n === 5) {
+            // 细枝伸向画框内沿
+            const twigLen = m * (0.055 + (n % 2) * 0.025)
+            const tx = nx + twigLen * 0.85
+            const ty = ny - twigLen * 0.45
+            ctx.lineWidth = Math.max(1.2, m * 0.0038)
+            ctx.beginPath()
+            ctx.moveTo(nx, ny)
+            ctx.lineTo(tx, ty)
+            ctx.stroke()
+
+            // 3~5 片尖细竹叶呈「介」字散落
+            const angles = [-0.45, -0.1, 0.25, 0.65, 1.05]
+            angles.forEach((a, idx) => {
+              drawPointedLeaf(
+                tx - idx * 1.5,
+                ty + idx * 1.2,
+                m * (0.055 + (idx % 2) * 0.022),
+                m * 0.0075,
+                a,
+              )
+            })
+          }
+        }
       }
       ctx.restore()
     }
     drawBambooSide(1)
     drawBambooSide(-1)
   } else {
-    // canopy：四角环抱细枝叶拱门（灵感源自 image 2 & image 5）
+    // canopy：灵感源自图2，精细弯曲古木枝干 + 层叠细密柳叶/花叶簇（留出自然透光孔隙）
+    const rand = createSeededRandom(5512)
     const drawCanopySide = (flipX: number) => {
       ctx.save()
       ctx.translate(flipX < 0 ? width : 0, 0)
       ctx.scale(flipX, 1)
-      ctx.lineWidth = m * 0.025
+
+      // 边缘细树干与伸向顶部的枝干
+      ctx.lineWidth = m * 0.022
       ctx.beginPath()
-      ctx.moveTo(0, height)
-      ctx.quadraticCurveTo(width * 0.06, height * 0.62, width * 0.04, height * 0.22)
-      ctx.quadraticCurveTo(width * 0.12, height * 0.08, width * 0.29, height * 0.06)
+      ctx.moveTo(width * 0.015, height)
+      ctx.bezierCurveTo(width * 0.04, height * 0.68, width * 0.025, height * 0.34, width * 0.06, height * 0.14)
+      ctx.quadraticCurveTo(width * 0.13, height * 0.05, width * 0.3, height * 0.045)
       ctx.stroke()
 
-      const clusters: [number, number, number][] = [
-        [width * 0.11, height * 0.07, m * 0.048],
-        [width * 0.2, height * 0.06, m * 0.042],
-        [width * 0.28, height * 0.07, m * 0.032],
-        [width * 0.08, height * 0.17, m * 0.04],
-        [width * 0.05, height * 0.34, m * 0.032],
-        [width * 0.07, height * 0.9, m * 0.048],
-        [width * 0.14, height * 0.94, m * 0.036],
+      // 次级细丫分叉
+      ctx.lineWidth = m * 0.01
+      const branches: Array<[number, number, number, number, number, number]> = [
+        [width * 0.045, height * 0.24, width * 0.12, height * 0.16, width * 0.22, height * 0.15],
+        [width * 0.14, height * 0.08, width * 0.23, height * 0.09, width * 0.35, height * 0.075],
+        [width * 0.035, height * 0.42, width * 0.08, height * 0.36, width * 0.13, height * 0.35],
+        [width * 0.03, height * 0.78, width * 0.09, height * 0.84, width * 0.16, height * 0.89],
       ]
-      for (const [cx, cy, r] of clusters) {
+      for (const [x0, y0, cx, cy, x1, y1] of branches) {
         ctx.beginPath()
-        ctx.arc(cx, cy, r, 0, Math.PI * 2)
-        ctx.fill()
+        ctx.moveTo(x0, y0)
+        ctx.quadraticCurveTo(cx, cy, x1, y1)
+        ctx.stroke()
+
+        // 沿分枝精致排布成对细尖叶片（错落有孔隙，透光极佳）
+        for (let k = 1; k <= 7; k++) {
+          const t = k / 7
+          const lx = (1 - t) * (1 - t) * x0 + 2 * (1 - t) * t * cx + t * t * x1
+          const ly = (1 - t) * (1 - t) * y0 + 2 * (1 - t) * t * cy + t * t * y1
+          const baseAng = Math.atan2(y1 - y0, x1 - x0)
+          drawPointedLeaf(lx, ly, m * (0.036 + rand() * 0.018), m * 0.009, baseAng - 0.55 - rand() * 0.3)
+          drawPointedLeaf(lx, ly, m * (0.034 + rand() * 0.018), m * 0.009, baseAng + 0.55 + rand() * 0.3)
+        }
       }
+
+      // 顶部垂落细枝叶穗
+      for (const [px, py] of [
+        [width * 0.11, height * 0.05],
+        [width * 0.22, height * 0.05],
+        [width * 0.32, height * 0.04],
+      ]) {
+        for (let j = 0; j < 5; j++) {
+          drawPointedLeaf(
+            px + (j - 2) * m * 0.014,
+            py + j * m * 0.006,
+            m * 0.038,
+            m * 0.0085,
+            Math.PI * 0.38 + (j - 2) * 0.22,
+          )
+        }
+      }
+
       ctx.restore()
     }
     drawCanopySide(1)
     drawCanopySide(-1)
+    drawCornerGrass(1)
+    drawCornerGrass(-1)
   }
 
   return canvas
 }
 
 /**
- * 计算某一纸层（depthIndex / totalLayers）在当前光源模式下的物理着色与透光度参数。
- * 遵循参考图 image 4 的色彩明度阶梯：
- * 远景（#cf8534 暖金透光）→ 中景（#5b2816 半透琥珀）→ 最前景（#140c16 深邃剪影）。
+ * 为单层剪纸掩码生成真实高斯模糊柔和阴影贴图（用于 3D 预览器中的物理层间投影）。
  */
-export function computeLayerOpticalProfile(
-  depthIndex: number,
-  totalLayers: number,
-  lighting: LampLightingConfig,
-  layerTranslucency = 1.0,
-  ambientScale = 1.0,
-): {
-  paperRgb: [number, number, number]
-  opacity: number
-  emissiveBoost: number
-  rimAlpha: number
-} {
-  const normDepth = totalLayers <= 1 ? 0.62 : depthIndex / (totalLayers - 1) // 0=最远, 1=最近
-  const curve = Math.pow(normDepth, clamp(lighting.translucencyCurve, 0.45, 1.8))
+export async function renderSoftShadowCanvas(
+  maskSource: string | HTMLCanvasElement,
+  width: number,
+  height: number,
+  blurRadiusPx: number,
+  shadowAlpha: number,
+): Promise<HTMLCanvasElement> {
+  const { canvas, ctx } = makeOffscreenCanvas(width, height)
 
-  // 取光源代表暖色，融合纸张底色
-  const lightHex =
-    lighting.areaStyle === 'solid'
-      ? lighting.areaColor
-      : lighting.areaStyle === 'gradient'
-        ? lighting.areaGradientBottom
-        : lighting.areaBandColors[2]
-  const [lr, lg, lb] = hexToRgb(lightHex)
-  const [tr, tg, tb] = hexToRgb(lighting.paperTint)
-
-  // 远景（透光暖亮）到近景（极深剪影）基准色
-  const farRgb: [number, number, number] = [
-    clamp(lr * 0.62 + tr * 0.38, 0, 255),
-    clamp(lg * 0.56 + tg * 0.34, 0, 255),
-    clamp(lb * 0.44 + tb * 0.28, 0, 255),
-  ]
-  const midRgb: [number, number, number] = [
-    clamp(lr * 0.38 + 38, 0, 255),
-    clamp(lg * 0.24 + 20, 0, 255),
-    clamp(lb * 0.16 + 14, 0, 255),
-  ]
-  const nearRgb: [number, number, number] = [24, 15, 22]
-
-  let baseRgb: [number, number, number]
-  if (curve < 0.5) {
-    const u = curve * 2
-    baseRgb = [
-      lerp(farRgb[0], midRgb[0], u),
-      lerp(farRgb[1], midRgb[1], u),
-      lerp(farRgb[2], midRgb[2], u),
-    ]
+  const src = makeOffscreenCanvas(width, height)
+  if (typeof maskSource === 'string') {
+    const img = await loadHtmlImage(maskSource)
+    src.ctx.drawImage(img, 0, 0, width, height)
   } else {
-    const u = (curve - 0.5) * 2
-    baseRgb = [
-      lerp(midRgb[0], nearRgb[0], u),
-      lerp(midRgb[1], nearRgb[1], u),
-      lerp(midRgb[2], nearRgb[2], u),
-    ]
+    src.ctx.drawImage(maskSource, 0, 0, width, height)
   }
-
-  // 默认背板模式：远景更通透 (opacity ~ 0.72)，前景更遮光 (opacity ~ 0.97)
-  let opacity = clamp(lerp(0.72, 0.97, curve) / clamp(layerTranslucency, 0.55, 1.3), 0.52, 0.99)
-  let emissiveBoost = clamp(lerp(0.82, 0.14, curve) * lighting.areaIntensity * ambientScale, 0.05, 1.5)
-  let rimAlpha = clamp(lerp(0.32, 0.78, curve) * lighting.rimLightIntensity * ambientScale, 0, 1)
-
-  // 单层夹层发光模式：光源位于 activeInterLayerIndex 之下，该层获得峰值透射与散射，远离该层平滑衰减
-  if (lighting.mode === 'interlayer') {
-    const activeIdx = clamp(lighting.activeInterLayerIndex, 0, Math.max(0, totalLayers - 1))
-    const dist = Math.abs(depthIndex - activeIdx)
-    const isBehindLight = depthIndex < activeIdx
-    const scatterFalloff = Math.exp(-dist * (1.25 - lighting.scatterStrength * 0.48))
-
-    if (dist === 0) {
-      // 光源正上方的目标剪纸层：最高透光溢色与切面金边
-      baseRgb = [
-        lerp(baseRgb[0], Math.min(255, lr * 0.92 + 40), 0.72),
-        lerp(baseRgb[1], Math.min(255, lg * 0.86 + 32), 0.72),
-        lerp(baseRgb[2], Math.min(255, lb * 0.74 + 24), 0.72),
-      ]
-      opacity = clamp(0.76 / clamp(layerTranslucency, 0.65, 1.25), 0.58, 0.9)
-      emissiveBoost = clamp(1.25 * lighting.areaIntensity * ambientScale, 0.2, 1.8)
-      rimAlpha = clamp(0.95 * lighting.rimLightIntensity * ambientScale, 0, 1)
-    } else if (isBehindLight) {
-      // 位于光源后方的纸层：承接背向散射柔光
-      const backGlow = 0.28 + 0.45 * scatterFalloff * lighting.scatterStrength
-      baseRgb = [
-        lerp(nearRgb[0], farRgb[0], backGlow),
-        lerp(nearRgb[1], farRgb[1], backGlow),
-        lerp(nearRgb[2], farRgb[2], backGlow),
-      ]
-      opacity = 0.86
-      emissiveBoost = clamp(0.42 * backGlow * ambientScale, 0.06, 0.9)
-      rimAlpha = clamp(0.35 * scatterFalloff * lighting.rimLightIntensity, 0, 0.7)
-    } else {
-      // 位于光源前方的纸层：强逆光剪影 + 边缘散射溢光
-      const frontGlow = 0.24 * scatterFalloff * lighting.scatterStrength
-      baseRgb = [
-        lerp(nearRgb[0], midRgb[0], frontGlow),
-        lerp(nearRgb[1], midRgb[1], frontGlow),
-        lerp(nearRgb[2], midRgb[2], frontGlow),
-      ]
-      opacity = 0.96
-      emissiveBoost = clamp(0.22 * scatterFalloff * ambientScale, 0.04, 0.5)
-      rimAlpha = clamp(0.68 * scatterFalloff * lighting.rimLightIntensity, 0, 0.85)
-    }
+  const sPx = src.ctx.getImageData(0, 0, width, height)
+  // 转为纯深暗带 Alpha 的剪影（白色掩码处为阴影，镂空处完全透明）
+  for (let i = 0; i < width * height; i++) {
+    const on = sPx.data[i * 4] > 127
+    sPx.data[i * 4] = 8
+    sPx.data[i * 4 + 1] = 4
+    sPx.data[i * 4 + 2] = 10
+    sPx.data[i * 4 + 3] = on ? Math.round(clamp(shadowAlpha, 0, 0.95) * 255) : 0
   }
+  src.ctx.putImageData(sPx, 0, 0)
 
-  return { paperRgb: baseRgb, opacity, emissiveBoost, rimAlpha }
+  ctx.clearRect(0, 0, width, height)
+  ctx.filter = `blur(${Math.max(2, blurRadiusPx)}px)`
+  ctx.drawImage(src.canvas, 0, 0)
+  ctx.filter = 'none'
+  return canvas
 }
 
 /**
- * 将单层黑白掩码渲染为具有「特种纸纤维肌理 + 局部背光透射渐变 + 激光切面边缘溢光」的高级纸层贴图。
+ * 基于真实 2D 背光散射场与 Beer-Lambert 透光衰减渲染单个纸雕层。
+ * 每一像素直接采样对应位置的真实背光颜色（紫/金/蓝/琥珀），因此无论多少层、
+ * 无论什么光源配色，都能呈现实物级浑然一体的前深后浅层次感与特种纸质感。
  */
 export async function renderPaperLayerCanvas(
   maskSource: string | HTMLCanvasElement,
@@ -562,10 +664,10 @@ export async function renderPaperLayerCanvas(
   height: number,
   layerTranslucency = 1.0,
   ambientScale = 1.0,
+  precomputedLightField?: Uint8ClampedArray,
 ): Promise<HTMLCanvasElement> {
   const { canvas, ctx } = makeOffscreenCanvas(width, height)
 
-  // 1. 提取二值掩码矩阵
   const mCanvas = makeOffscreenCanvas(width, height)
   if (typeof maskSource === 'string') {
     const img = await loadHtmlImage(maskSource)
@@ -575,35 +677,73 @@ export async function renderPaperLayerCanvas(
   }
   const maskData = mCanvas.ctx.getImageData(0, 0, width, height).data
 
-  const profile = computeLayerOpticalProfile(
-    depthIndex,
-    totalLayers,
-    lighting,
-    layerTranslucency,
-    ambientScale,
-  )
+  // 若未传入预计算光场，按当前光源即时生成
+  const lightField =
+    precomputedLightField ??
+    buildDiffusedLightField(
+      renderBackplateCanvas(lighting, width, height, ambientScale),
+      lighting.scatterStrength,
+    )
 
   const fiberCanvas = getSpecialtyPaperFiberCanvas()
   const fSize = fiberCanvas.width
   const fiberData = fiberCanvas.getContext('2d')!.getImageData(0, 0, fSize, fSize).data
 
+  const [tintR, tintG, tintB] = hexToRgb(lighting.paperTint)
+  const paperR = lerp(1.0, tintR / 255, 0.52)
+  const paperG = lerp(1.0, tintG / 255, 0.52)
+  const paperB = lerp(1.0, tintB / 255, 0.52)
+
+  // 计算该层的物理透光率 T（远景高透亮 → 近景极深剪影）
+  const normDepth = totalLayers <= 1 ? 0.58 : clamp(depthIndex / (totalLayers - 1), 0, 1)
+  const curve = clamp(lighting.translucencyCurve, 0.5, 1.75)
+
+  let transmittance: number
+  let opacity: number
+  let rimStrength: number
+
+  if (lighting.mode === 'interlayer') {
+    const activeIdx = clamp(lighting.activeInterLayerIndex, 0, Math.max(0, totalLayers - 1))
+    const dist = Math.abs(depthIndex - activeIdx)
+    const isBehind = depthIndex < activeIdx
+    const scatterFall = Math.exp(-dist * (1.15 - lighting.scatterStrength * 0.42))
+
+    if (dist === 0) {
+      transmittance = 0.88 * clamp(layerTranslucency, 0.7, 1.25)
+      opacity = 0.84
+      rimStrength = 1.05 * lighting.rimLightIntensity
+    } else if (isBehind) {
+      transmittance = (0.28 + 0.34 * scatterFall * lighting.scatterStrength) * clamp(layerTranslucency, 0.7, 1.2)
+      opacity = 0.9
+      rimStrength = 0.42 * scatterFall * lighting.rimLightIntensity
+    } else {
+      transmittance = 0.08 + 0.24 * scatterFall * lighting.scatterStrength
+      opacity = 0.98
+      rimStrength = 0.78 * scatterFall * lighting.rimLightIntensity
+    }
+  } else {
+    // 标准背板模式：Beer-Lambert 指数透光衰减（远景 ~0.84，中景 ~0.46，近景 ~0.10）
+    const baseT = Math.pow(0.115, Math.pow(normDepth, curve)) * 0.9
+    transmittance = clamp(baseT * clamp(layerTranslucency, 0.65, 1.28), 0.06, 0.92)
+    opacity = clamp(lerp(0.84, 0.99, Math.pow(normDepth, 0.75)), 0.76, 0.995)
+    rimStrength = clamp(lerp(0.45, 0.92, normDepth) * lighting.rimLightIntensity, 0, 1.4)
+  }
+
   const out = ctx.createImageData(width, height)
   const outPx = out.data
 
-  const [br, bg, bb] = profile.paperRgb
-  const [rimR, rimG, rimB] =
-    lighting.pointKind === 'moon' ? [220, 236, 255] : [255, 218, 148]
-  const pxLight = lighting.pointKind !== 'none' ? lighting.pointX * width : width * 0.5
-  const pyLight = lighting.pointKind !== 'none' ? lighting.pointY * height : height * 0.55
-  const maxDist = Math.hypot(width, height) * 0.65
-  const fiberAmt = clamp(lighting.paperFiberStrength, 0, 1) * 0.24
-  const scatter = clamp(lighting.scatterStrength, 0, 1.5)
-
-  // 判断像素是否为纸张实体
   const isPaper = new Uint8Array(width * height)
   for (let i = 0; i < width * height; i++) {
     isPaper[i] = maskData[i * 4] > 127 ? 1 : 0
   }
+
+  const fiberAmt = clamp(lighting.paperFiberStrength, 0, 1) * 0.22
+  const expScale = clamp(0.85 + lighting.areaIntensity * 0.22, 0.6, 1.45) * ambientScale
+
+  // 纸张厚度引起的微弱暖色透射倾向（真实宣纸厚处略暖、薄处忠实呈现背光色）
+  const tR = Math.pow(transmittance, 0.88)
+  const tG = Math.pow(transmittance, 0.99)
+  const tB = Math.pow(transmittance, 1.08)
 
   for (let y = 0; y < height; y++) {
     const fy = y % fSize
@@ -611,44 +751,54 @@ export async function renderPaperLayerCanvas(
       const i = y * width + x
       if (!isPaper[i]) continue
 
-      // 检测是否位于激光切割边缘（上下左右任一邻域为镂空）
-      const onEdge =
+      // 判定激光切割边缘距离（1px = 切面亮缘，2px = 次边缘溢光）
+      const onEdge1 =
         (x > 0 && !isPaper[i - 1]) ||
         (x < width - 1 && !isPaper[i + 1]) ||
         (y > 0 && !isPaper[i - width]) ||
         (y < height - 1 && !isPaper[i + width])
 
-      const nearEdge =
-        onEdge ||
-        (x > 1 && !isPaper[i - 2]) ||
-        (x < width - 2 && !isPaper[i + 2]) ||
-        (y > 1 && !isPaper[i - width * 2]) ||
-        (y < height - 2 && !isPaper[i + width * 2])
+      const onEdge2 =
+        !onEdge1 &&
+        ((x > 1 && !isPaper[i - 2]) ||
+          (x < width - 2 && !isPaper[i + 2]) ||
+          (y > 1 && !isPaper[i - width * 2]) ||
+          (y < height - 2 && !isPaper[i + width * 2]))
 
-      // 距离光源越近，纸张半透明透光暖晕越强
-      const dist = Math.hypot(x - pxLight, y - pyLight) / maxDist
-      const localGlow = Math.pow(clamp(1 - dist, 0, 1), 1.65) * (0.28 + scatter * 0.22) * profile.emissiveBoost
+      // 采样当前坐标正后方的真实背光散射 RGB
+      const p4 = i * 4
+      const lr = lightField[p4]
+      const lg = lightField[p4 + 1]
+      const lb = lightField[p4 + 2]
 
-      // 特种宣纸纤维明暗微扰
+      // 纸面内部纤维明暗起伏（非塑料质感关键）
       const fIdx = (fy * fSize + (x % fSize)) * 4
-      const fiberNoise = ((fiberData[fIdx] - 128) / 128) * fiberAmt
+      const fiberMod = 1 + ((fiberData[fIdx] - 128) / 128) * fiberAmt
 
-      let r = br * (1 + localGlow * 0.72 + fiberNoise) + rimR * localGlow * 0.22
-      let g = bg * (1 + localGlow * 0.66 + fiberNoise) + rimG * localGlow * 0.18
-      let b = bb * (1 + localGlow * 0.52 + fiberNoise) + rimB * localGlow * 0.12
+      // 物理透射主色 + 极微弱内腔环境底光（避免最前景死黑成色块）
+      const cavityR = 14 + lr * 0.05
+      const cavityG = 10 + lg * 0.045
+      const cavityB = 13 + lb * 0.055
 
-      // 激光切面高光与边缘溢光（Rim Lighting）
-      if (nearEdge && profile.rimAlpha > 0.02) {
-        const edgeBoost = (onEdge ? 1.0 : 0.45) * profile.rimAlpha * (0.6 + localGlow * 0.65)
-        r = lerp(r, rimR, clamp(edgeBoost * 0.78, 0, 0.92))
-        g = lerp(g, rimG, clamp(edgeBoost * 0.76, 0, 0.92))
-        b = lerp(b, rimB, clamp(edgeBoost * 0.68, 0, 0.88))
+      let r = (lr * paperR * tR * expScale + cavityR) * fiberMod
+      let g = (lg * paperG * tG * expScale + cavityG) * fiberMod
+      let b = (lb * paperB * tB * expScale + cavityB) * fiberMod
+
+      // 激光切面高光与背光绕射溢光（色彩忠实源自当地背光并向暖白提亮）
+      if ((onEdge1 || onEdge2) && rimStrength > 0.03) {
+        const edgeW = (onEdge1 ? 0.72 : 0.32) * clamp(rimStrength, 0, 1.35)
+        const rimR = clamp(lr * 1.18 + 42, 0, 255)
+        const rimG = clamp(lg * 1.14 + 34, 0, 255)
+        const rimB = clamp(lb * 1.08 + 24, 0, 255)
+        r = lerp(r, rimR, clamp(edgeW, 0, 0.88))
+        g = lerp(g, rimG, clamp(edgeW, 0, 0.88))
+        b = lerp(b, rimB, clamp(edgeW, 0, 0.85))
       }
 
-      outPx[i * 4] = clamp(Math.round(r), 0, 255)
-      outPx[i * 4 + 1] = clamp(Math.round(g), 0, 255)
-      outPx[i * 4 + 2] = clamp(Math.round(b), 0, 255)
-      outPx[i * 4 + 3] = clamp(Math.round(profile.opacity * 255), 0, 255)
+      outPx[p4] = clamp(Math.round(r), 0, 255)
+      outPx[p4 + 1] = clamp(Math.round(g), 0, 255)
+      outPx[p4 + 2] = clamp(Math.round(b), 0, 255)
+      outPx[p4 + 3] = clamp(Math.round(opacity * 255), 0, 255)
     }
   }
 
@@ -657,11 +807,7 @@ export async function renderPaperLayerCanvas(
 }
 
 /**
- * 合成完整纸雕灯前视图（含背板光、背景星/烟花、逐层投影、夹层单层发光、边缘光晕与前景帧景）。
- * 可直接用于：
- * - 工作台 3D 纸雕灯缩略预览与高质量贴图；
- * - 独立 HTML 导出与截图；
- * - 创作者界面实时对照。
+ * 合成完整精装纸雕灯前视图（含真实背光散射、高斯层间投影、边缘溢光、内框压暗暗角）。
  */
 export async function composeLampFrontCanvas(
   lamp: PaperCutLamp,
@@ -675,33 +821,34 @@ export async function composeLampFrontCanvas(
   const { canvas, ctx } = makeOffscreenCanvas(width, height)
   const { lighting } = lamp
 
-  // 1. 背板与光源层
+  // 1. 背板与光源层 + 共享散射光场
   const backplate = renderBackplateCanvas(lighting, width, height, ambientScale)
+  const lightField = buildDiffusedLightField(backplate, lighting.scatterStrength)
   ctx.drawImage(backplate, 0, 0)
 
-  // 2. 可选背景层（星空 / 精致烟花）
-  const bgDeco = renderBackgroundDecorationCanvas(lighting.mode === 'interlayer' ? lamp.background : lamp.background, width, height)
+  // 2. 可选背景层（星空 / 疏离细烟花）
+  const bgDeco = renderBackgroundDecorationCanvas(lamp.background, width, height)
   if (bgDeco) {
     ctx.save()
     ctx.globalCompositeOperation = 'screen'
-    ctx.globalAlpha = lighting.mode === 'interlayer' ? 0.55 : 0.92
+    ctx.globalAlpha = lighting.mode === 'interlayer' ? 0.5 : 0.9
     ctx.drawImage(bgDeco, 0, 0)
     ctx.restore()
   }
 
-  // 3. 按远 → 近顺序叠加剪纸层，并施加真实层间投影与边缘光晕
+  // 3. 逐层叠加剪纸实体与真实层间柔化阴影
   const visibleLayers = lamp.layers.filter((l) => l.visible)
   const total = visibleLayers.length
-
-  // 依据点光源位置计算投影微偏移方向（背离光源方向投射）
-  const shadowDirX = lighting.pointKind !== 'none' ? (0.5 - lighting.pointX) * 14 : 0
-  const shadowDirY = lighting.pointKind !== 'none' ? (0.5 - lighting.pointY) * 14 + 4 : 5
+  const shadowDirX = lighting.pointKind !== 'none' ? (0.5 - lighting.pointX) * 12 : 0
+  const shadowDirY = lighting.pointKind !== 'none' ? (0.5 - lighting.pointY) * 12 + 4 : 5
 
   for (let idx = 0; idx < total; idx++) {
     const layer = visibleLayers[idx]
 
-    // 若处于单层夹层发光模式，在目标层正下方插入发光散射层
-    if (lighting.mode === 'interlayer' && idx === clamp(lighting.activeInterLayerIndex, 0, total - 1)) {
+    if (
+      lighting.mode === 'interlayer' &&
+      idx === clamp(lighting.activeInterLayerIndex, 0, total - 1)
+    ) {
       const emitter = renderInterLayerEmitterCanvas(lighting, width, height, ambientScale)
       ctx.save()
       ctx.globalCompositeOperation = 'screen'
@@ -718,37 +865,41 @@ export async function composeLampFrontCanvas(
       height,
       layer.translucency,
       ambientScale,
+      lightField,
     )
 
-    // 先绘制轻微边缘逆光光晕（Edge Bloom）
-    if (lighting.rimLightIntensity > 0.05) {
+    const depthFactor = total <= 1 ? 0.72 : (idx + 1) / total
+
+    // 柔和层间投影（使用真实模糊阴影，呈现明显的前后浮雕立体感）
+    if (lighting.shadowDepth > 0.04) {
+      const blur = Math.max(
+        3,
+        Math.min(width, height) * (0.015 + depthFactor * 0.022) * lighting.shadowDepth * lighting.layerSpacing,
+      )
       ctx.save()
-      ctx.globalCompositeOperation = 'screen'
-      ctx.shadowColor =
-        lighting.pointKind === 'moon'
-          ? `rgba(195, 224, 255, ${0.26 * lighting.rimLightIntensity})`
-          : `rgba(255, 198, 112, ${0.32 * lighting.rimLightIntensity})`
-      ctx.shadowBlur = Math.max(4, Math.min(width, height) * 0.024 * lighting.rimLightIntensity)
-      ctx.globalAlpha = 0.25
+      ctx.shadowColor = `rgba(6, 3, 10, ${clamp((0.42 + depthFactor * 0.44) * lighting.shadowDepth, 0, 0.92)})`
+      ctx.shadowBlur = blur
+      ctx.shadowOffsetX = shadowDirX * (0.35 + depthFactor * 0.65) * lighting.layerSpacing * 0.55
+      ctx.shadowOffsetY = shadowDirY * (0.35 + depthFactor * 0.65) * lighting.layerSpacing * 0.55
       ctx.drawImage(layerCanvas, 0, 0)
       ctx.restore()
+    } else {
+      ctx.drawImage(layerCanvas, 0, 0)
     }
 
-    // 绘制带层间投影的纸张实体（越靠前阴影越深越宽，产生真实物理纵深感）
-    const depthFactor = total <= 1 ? 0.7 : (idx + 1) / total
-    ctx.save()
-    ctx.shadowColor = `rgba(6, 3, 10, ${clamp((0.36 + depthFactor * 0.48) * lighting.shadowDepth, 0, 0.92)})`
-    ctx.shadowBlur = Math.max(
-      2,
-      Math.min(width, height) * (0.014 + depthFactor * 0.022) * lighting.shadowDepth * lighting.layerSpacing,
-    )
-    ctx.shadowOffsetX = shadowDirX * (0.4 + depthFactor * 0.7) * lighting.layerSpacing * 0.55
-    ctx.shadowOffsetY = shadowDirY * (0.4 + depthFactor * 0.7) * lighting.layerSpacing * 0.55
-    ctx.drawImage(layerCanvas, 0, 0)
-    ctx.restore()
+    // 边缘微弱暖/冷逆光光晕
+    if (lighting.rimLightIntensity > 0.08) {
+      ctx.save()
+      ctx.globalCompositeOperation = 'screen'
+      ctx.globalAlpha = 0.18 * clamp(lighting.rimLightIntensity, 0, 1.3)
+      ctx.filter = `blur(${Math.max(2, Math.round(Math.min(width, height) * 0.01))}px)`
+      ctx.drawImage(layerCanvas, 0, 0)
+      ctx.filter = 'none'
+      ctx.restore()
+    }
   }
 
-  // 4. 可选前景帧景装饰层（最深剪影 + 强投影）
+  // 4. 可选精细植物前景层
   const fgMask = renderForegroundMaskCanvas(lamp.foreground, width, height)
   if (fgMask) {
     const fgLayer = await renderPaperLayerCanvas(
@@ -758,29 +909,30 @@ export async function composeLampFrontCanvas(
       lighting,
       width,
       height,
-      0.85,
+      0.8,
       ambientScale,
+      lightField,
     )
     ctx.save()
-    ctx.shadowColor = `rgba(4, 2, 8, ${clamp(0.82 * lighting.shadowDepth, 0, 0.95)})`
-    ctx.shadowBlur = Math.max(6, Math.min(width, height) * 0.032 * lighting.shadowDepth)
-    ctx.shadowOffsetX = shadowDirX * 0.65
-    ctx.shadowOffsetY = Math.max(4, shadowDirY * 0.65)
+    ctx.shadowColor = `rgba(4, 2, 8, ${clamp(0.84 * lighting.shadowDepth, 0, 0.95)})`
+    ctx.shadowBlur = Math.max(6, Math.min(width, height) * 0.03 * lighting.shadowDepth)
+    ctx.shadowOffsetX = shadowDirX * 0.6
+    ctx.shadowOffsetY = Math.max(4, shadowDirY * 0.6)
     ctx.drawImage(fgLayer, 0, 0)
     ctx.restore()
   }
 
-  // 5. 灯箱内框柔和暗角（Inner Frame Vignette）
+  // 5. 灯箱深框内沿立体暗角（强化凹陷精装框体感）
   const vig = ctx.createRadialGradient(
     width * 0.5,
     height * 0.5,
-    Math.min(width, height) * 0.34,
+    Math.min(width, height) * 0.36,
     width * 0.5,
     height * 0.5,
-    Math.max(width, height) * 0.74,
+    Math.max(width, height) * 0.72,
   )
   vig.addColorStop(0, 'rgba(0, 0, 0, 0)')
-  vig.addColorStop(1, 'rgba(10, 5, 4, 0.36)')
+  vig.addColorStop(1, 'rgba(8, 4, 5, 0.42)')
   ctx.fillStyle = vig
   ctx.fillRect(0, 0, width, height)
 
@@ -803,13 +955,4 @@ function applyPaperFiberOverlay(
   ctx.fillStyle = pat
   ctx.fillRect(0, 0, width, height)
   ctx.restore()
-}
-
-function mixHex(a: string, b: string, t: number): string {
-  const [ar, ag, ab] = hexToRgb(a)
-  const [br, bg, bb] = hexToRgb(b)
-  const r = Math.round(lerp(ar, br, t))
-  const g = Math.round(lerp(ag, bg, t))
-  const bl = Math.round(lerp(ab, bb, t))
-  return `rgb(${r}, ${g}, ${bl})`
 }

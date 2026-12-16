@@ -1,25 +1,29 @@
 /**
- * 纸雕灯 3D 交互式预览引擎（LampPreviewEngine）。
+ * 纸雕灯 3D 交互式预览引擎（LampPreviewEngine · 精装立体升级版）。
  *
- * 专为「做个纸雕灯」工作坊打造的高精度原生 Three.js 场景：
- * - 自适应图片长宽比的立体倒角相框（曜石黑 / 胡桃棕 / 素雅白，带细腻木纹/哑光漆面质感）；
- * - 真实 Z 轴物理分层叠加：背板光源层 → 可选星空/烟花层 → N 层带纤维与切面高光的纸层（附定向层间投影面）→ 可选前景帧景层；
- * - 单层夹层发光模式下，在选中纸层正后方放置实体半透明发光片，展开视图下可直观看到发光层随切换上下移动；
- * - 支持平滑「一键展开 Z 轴层叠」（参考图 image 2 / image 3 / image 5）、自由轨道旋转与高清截图。
+ * 视觉精进要点（对标实物纸雕灯精装展示）：
+ * 1. 所有纸层共享同一份 `buildDiffusedLightField` 物理背光散射场，色彩浑然一体；
+ * 2. 采用 `renderSoftShadowCanvas` 真实高斯柔化阴影面替代生硬黑片，每层产生柔和立体的悬空投影；
+ * 3. 加深灯箱物理腔体（真实内嵌黑/棕/白磨砂内壁 + 细微玻璃微反光 + 卡纸双面厚度边），
+ *    微倾视角即可直观感受强浮雕纵深；
+ * 4. 展台背景增加暗色美术馆墙面与随灯色自适应的柔和背光光晕溢出（对标图2/图3精装氛围），
+ *    展开 Z 轴层叠时清晰呈现每一层纸雕与夹层发光片的空间关系。
  */
 
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import {
+  buildDiffusedLightField,
   FRAME_FINISH_PALETTE,
   renderBackplateCanvas,
   renderBackgroundDecorationCanvas,
   renderForegroundMaskCanvas,
   renderInterLayerEmitterCanvas,
   renderPaperLayerCanvas,
+  renderSoftShadowCanvas,
 } from '../graphics/LampCompositor'
-import { createWoodTextures } from '../graphics/ProceduralTextures'
-import type { LampFrameColor, PaperCutLamp } from '../types'
+import { createWoodTextures, makeOffscreenCanvas } from '../graphics/ProceduralTextures'
+import type { LampFrameColor, LampLightingConfig, PaperCutLamp } from '../types'
 
 interface LayerNode {
   group: THREE.Group
@@ -27,9 +31,46 @@ interface LayerNode {
   explodedZ: number
 }
 
-/**
- * 独立可控的 3D 纸雕灯预览器类（高内聚，严格管理 GPU 资源释放）。
- */
+/** 生成展台后墙柔和的背光溢出光晕贴图（呼应图2/图3灯箱四周的氛围溢光） */
+function createWallHaloTexture(lighting: LampLightingConfig): THREE.CanvasTexture {
+  const { canvas, ctx } = makeOffscreenCanvas(512, 512)
+  ctx.clearRect(0, 0, 512, 512)
+
+  const topColor =
+    lighting.areaStyle === 'solid'
+      ? lighting.areaColor
+      : lighting.areaStyle === 'gradient'
+        ? lighting.areaGradientTop
+        : lighting.areaBandColors[0]
+  const bottomColor =
+    lighting.areaStyle === 'solid'
+      ? lighting.areaColor
+      : lighting.areaStyle === 'gradient'
+        ? lighting.areaGradientBottom
+        : lighting.areaBandColors[2]
+
+  // 上半部氛围溢光
+  const gTop = ctx.createRadialGradient(256, 175, 24, 256, 175, 225)
+  gTop.addColorStop(0, topColor)
+  gTop.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.globalAlpha = 0.55
+  ctx.fillStyle = gTop
+  ctx.fillRect(0, 0, 512, 512)
+
+  // 下半部暖光溢光
+  const gBot = ctx.createRadialGradient(256, 330, 24, 256, 330, 235)
+  gBot.addColorStop(0, bottomColor)
+  gBot.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.globalAlpha = 0.62
+  ctx.fillStyle = gBot
+  ctx.fillRect(0, 0, 512, 512)
+
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.needsUpdate = true
+  return tex
+}
+
 export class LampPreviewEngine {
   private readonly container: HTMLElement
   private readonly renderer: THREE.WebGLRenderer
@@ -40,7 +81,9 @@ export class LampPreviewEngine {
   private readonly rootGroup = new THREE.Group()
   private readonly frameGroup = new THREE.Group()
   private readonly layersGroup = new THREE.Group()
+  private readonly backdropGroup = new THREE.Group()
   private readonly warmLight: THREE.PointLight
+  private readonly rimLight: THREE.PointLight
 
   private layerNodes: LayerNode[] = []
   private explodedTarget = 0
@@ -63,41 +106,44 @@ export class LampPreviewEngine {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     this.renderer.setSize(container.clientWidth || 640, container.clientHeight || 480)
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = 1.12
+    this.renderer.toneMappingExposure = 1.08
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     container.appendChild(this.renderer.domElement)
 
     this.scene = new THREE.Scene()
-    this.scene.background = new THREE.Color('#14100e')
+    this.scene.background = new THREE.Color('#0d0b10')
 
     this.camera = new THREE.PerspectiveCamera(
-      36,
+      34,
       (container.clientWidth || 640) / Math.max(container.clientHeight || 480, 1),
       0.05,
       40,
     )
-    this.camera.position.set(0.18, 0.12, 2.75)
+    // 默认轻微侧视角，第一时间呈现纸雕灯的真实物理深框与立体层叠
+    this.camera.position.set(0.32, 0.1, 2.75)
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement)
     this.controls.enableDamping = true
     this.controls.dampingFactor = 0.075
     this.controls.enablePan = false
     this.controls.minDistance = 1.15
-    this.controls.maxDistance = 5.4
+    this.controls.maxDistance = 5.6
 
-    // 柔和工作室展台照明（不盖过纸雕灯内部背光）
-    this.scene.add(new THREE.HemisphereLight(0xffe8cc, 0x2a1c16, 0.72))
-    const rim = new THREE.DirectionalLight(0xfff1dc, 0.95)
-    rim.position.set(2.2, 2.8, 3.0)
-    this.scene.add(rim)
-    const backRim = new THREE.DirectionalLight(0x8aa8dc, 0.35)
-    backRim.position.set(-2.4, 1.5, -2.0)
-    this.scene.add(backRim)
+    // 暗房美术馆级三点柔光（低环境光，凸显纸雕灯自发光通透度）
+    this.scene.add(new THREE.HemisphereLight(0xdce2f5, 0x241812, 0.42))
+    const key = new THREE.DirectionalLight(0xfff2df, 0.65)
+    key.position.set(2.2, 2.8, 3.2)
+    this.scene.add(key)
 
-    this.warmLight = new THREE.PointLight(0xffb562, 1.4, 4.5, 1.6)
-    this.warmLight.position.set(0, 0, -0.15)
+    this.warmLight = new THREE.PointLight(0xffb562, 1.35, 5.5, 1.5)
+    this.warmLight.position.set(0, -0.08, 0.45)
     this.rootGroup.add(this.warmLight)
 
+    this.rimLight = new THREE.PointLight(0x8892e8, 0.9, 5.0, 1.5)
+    this.rimLight.position.set(0, 0.35, -0.42)
+    this.rootGroup.add(this.rimLight)
+
+    this.scene.add(this.backdropGroup)
     this.rootGroup.add(this.frameGroup)
     this.rootGroup.add(this.layersGroup)
     this.scene.add(this.rootGroup)
@@ -112,10 +158,9 @@ export class LampPreviewEngine {
   setExploded(exploded: boolean): void {
     this.explodedTarget = exploded ? 1 : 0
     if (exploded) {
-      // 自动稍微偏转视角以便观察纵深层叠
-      this.camera.position.set(1.45, 0.42, 2.55)
+      this.camera.position.set(1.55, 0.4, 2.55)
     } else {
-      this.camera.position.set(0.12, 0.08, 2.65)
+      this.camera.position.set(0.3, 0.08, 2.72)
     }
   }
 
@@ -130,12 +175,12 @@ export class LampPreviewEngine {
     return this.renderer.domElement.toDataURL('image/png')
   }
 
-  /** 根据最新纸雕灯配置重建 3D 实体相框与所有 Z 轴光学图层 */
+  /** 根据最新纸雕灯配置重建 3D 精装深框、背墙光晕与所有 Z 轴光学图层 */
   async updateLamp(lamp: PaperCutLamp): Promise<void> {
     const version = ++this.buildVersion
     const ratio = Math.max(0.45, Math.min(2.2, lamp.aspectRatio || 1))
-    const boxW = ratio >= 1 ? 1.42 : 1.42 * ratio
-    const boxH = ratio >= 1 ? 1.42 / ratio : 1.42
+    const boxW = ratio >= 1 ? 1.44 : 1.44 * ratio
+    const boxH = ratio >= 1 ? 1.44 / ratio : 1.44
 
     const texMax = 560
     const texW = ratio >= 1 ? texMax : Math.max(160, Math.round(texMax * ratio))
@@ -145,32 +190,63 @@ export class LampPreviewEngine {
     const visibleLayers = lamp.layers.filter((l) => l.visible)
     const total = visibleLayers.length
 
-    // 异步并行准备所有纸层贴图（渲染特种纸纤维 + 切面溢光 + 透光衰减）
+    // 1. 生成背板光场 + 共享散射光场（确保所有纸层色彩与背光物理统一！）
     const backCanvas = renderBackplateCanvas(lighting, texW, texH, 1.0)
+    const lightField = buildDiffusedLightField(backCanvas, lighting.scatterStrength)
     const bgCanvas = renderBackgroundDecorationCanvas(lamp.background, texW, texH)
     const fgMask = renderForegroundMaskCanvas(lamp.foreground, texW, texH)
 
-    const layerCanvases = await Promise.all(
-      visibleLayers.map((layer, idx) =>
-        renderPaperLayerCanvas(layer.maskDataUrl, idx, total, lighting, texW, texH, layer.translucency, 1.0),
+    // 2. 并行渲染所有纸层 + 真实高斯模糊柔和层间阴影贴图
+    const blurBase = Math.max(4, Math.round(Math.min(texW, texH) * 0.022 * lighting.shadowDepth * lighting.layerSpacing))
+    const [layerCanvases, shadowCanvases, fgCanvas, fgShadowCanvas] = await Promise.all([
+      Promise.all(
+        visibleLayers.map((layer, idx) =>
+          renderPaperLayerCanvas(
+            layer.maskDataUrl,
+            idx,
+            total,
+            lighting,
+            texW,
+            texH,
+            layer.translucency,
+            1.0,
+            lightField,
+          ),
+        ),
       ),
-    )
-    const fgCanvas = fgMask
-      ? await renderPaperLayerCanvas(fgMask, total, total + 1, lighting, texW, texH, 0.85, 1.0)
-      : null
+      Promise.all(
+        visibleLayers.map((layer, idx) =>
+          lighting.shadowDepth > 0.04
+            ? renderSoftShadowCanvas(
+                layer.maskDataUrl,
+                texW,
+                texH,
+                blurBase * (0.75 + (idx / Math.max(1, total)) * 0.55),
+                Math.min(0.76, (0.32 + (idx / Math.max(1, total)) * 0.42) * lighting.shadowDepth),
+              )
+            : Promise.resolve(null),
+        ),
+      ),
+      fgMask
+        ? renderPaperLayerCanvas(fgMask, total, total + 1, lighting, texW, texH, 0.82, 1.0, lightField)
+        : Promise.resolve(null),
+      fgMask && lighting.shadowDepth > 0.04
+        ? renderSoftShadowCanvas(fgMask, texW, texH, blurBase * 1.25, Math.min(0.84, 0.65 * lighting.shadowDepth))
+        : Promise.resolve(null),
+    ])
 
     if (this.disposed || version !== this.buildVersion) return
 
-    // 清理旧模型
     this.clearGroup(this.layersGroup)
     this.clearGroup(this.frameGroup)
+    this.clearGroup(this.backdropGroup)
     this.layerNodes = []
 
-    // 计算真实物理层间距
-    const baseGap = 0.024 * lighting.layerSpacing
-    const explodedGap = 0.165
+    // 真实深框物理间距（比初版明显更有纵深层次感）
+    const baseGap = 0.036 * lighting.layerSpacing
+    const explodedGap = 0.19
     const slotCount = total + (bgCanvas ? 1 : 0) + (fgCanvas ? 1 : 0) + 1
-    const boxDepth = Math.max(0.18, slotCount * baseGap + 0.08)
+    const boxDepth = Math.max(0.24, slotCount * baseGap + 0.1)
 
     const makeTex = (c: HTMLCanvasElement): THREE.CanvasTexture => {
       const tex = new THREE.CanvasTexture(c)
@@ -181,37 +257,31 @@ export class LampPreviewEngine {
     }
 
     let zIndex = 0
-    const pushLayerNode = (group: THREE.Group, isFrameBack = false) => {
-      const baseZ = -boxDepth * 0.5 + 0.028 + zIndex * baseGap
+    const pushLayerNode = (group: THREE.Group) => {
+      const baseZ = -boxDepth * 0.5 + 0.032 + zIndex * baseGap
       const explodedZ = (zIndex - slotCount * 0.45) * explodedGap
       group.position.z = THREE.MathUtils.lerp(baseZ, explodedZ, this.explodedCurrent)
-      if (isFrameBack) {
-        this.layersGroup.add(group)
-      } else {
-        this.layersGroup.add(group)
-      }
+      this.layersGroup.add(group)
       this.layerNodes.push({ group, baseZ, explodedZ })
       zIndex++
     }
 
     // 1. 背板与主光源层
     const backGroup = new THREE.Group()
-    const backTex = makeTex(backCanvas)
     const backMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(boxW, boxH),
-      new THREE.MeshBasicMaterial({ map: backTex, side: THREE.DoubleSide }),
+      new THREE.MeshBasicMaterial({ map: makeTex(backCanvas), side: THREE.DoubleSide }),
     )
     backGroup.add(backMesh)
-    pushLayerNode(backGroup, true)
+    pushLayerNode(backGroup)
 
-    // 2. 可选背景装饰层（星空 / 精致烟花）
+    // 2. 可选背景装饰层（星空 / 疏离细烟花）
     if (bgCanvas) {
       const bgGroup = new THREE.Group()
-      const bgTex = makeTex(bgCanvas)
       const bgMesh = new THREE.Mesh(
         new THREE.PlaneGeometry(boxW, boxH),
         new THREE.MeshBasicMaterial({
-          map: bgTex,
+          map: makeTex(bgCanvas),
           transparent: true,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
@@ -222,26 +292,23 @@ export class LampPreviewEngine {
       pushLayerNode(bgGroup)
     }
 
-    // 投影偏移（依据点光源方向）
-    const shOffX = lighting.pointKind !== 'none' ? (0.5 - lighting.pointX) * 0.022 * lighting.layerSpacing : 0
-    const shOffY = lighting.pointKind !== 'none' ? (0.5 - lighting.pointY) * 0.022 * lighting.layerSpacing - 0.008 : -0.01
+    const shOffX = lighting.pointKind !== 'none' ? (0.5 - lighting.pointX) * 0.02 * lighting.layerSpacing : 0
+    const shOffY = lighting.pointKind !== 'none' ? (0.5 - lighting.pointY) * 0.02 * lighting.layerSpacing - 0.008 : -0.01
 
-    // 3. 逐层剪纸实体 + 层间投影面 +（可选）夹层发光片
+    // 3. 逐层剪纸实体（含真实模糊阴影 + 纸张物理切面厚度 + 可选夹层发光片）
     for (let idx = 0; idx < total; idx++) {
-      // 夹层发光模式：在选中纸层正下方插入独立发光膜
       if (
         lighting.mode === 'interlayer' &&
         idx === Math.max(0, Math.min(total - 1, lighting.activeInterLayerIndex))
       ) {
         const emitGroup = new THREE.Group()
         const emitCanvas = renderInterLayerEmitterCanvas(lighting, texW, texH, 1.0)
-        const emitTex = makeTex(emitCanvas)
         const emitMesh = new THREE.Mesh(
           new THREE.PlaneGeometry(boxW * 0.99, boxH * 0.99),
           new THREE.MeshBasicMaterial({
-            map: emitTex,
+            map: makeTex(emitCanvas),
             transparent: true,
-            opacity: 0.88,
+            opacity: 0.9,
             blending: THREE.AdditiveBlending,
             depthWrite: false,
             side: THREE.DoubleSide,
@@ -254,81 +321,72 @@ export class LampPreviewEngine {
       const layerGroup = new THREE.Group()
       const tex = makeTex(layerCanvases[idx])
 
-      // 投影背衬层（投射到后一层上的柔和阴影，呈现物理厚度感）
-      if (lighting.shadowDepth > 0.05) {
-        const shadowMat = new THREE.MeshBasicMaterial({
-          map: tex,
-          color: 0x050308,
-          transparent: true,
-          opacity: Math.min(0.62, (0.24 + (idx / Math.max(1, total)) * 0.34) * lighting.shadowDepth),
-          depthWrite: false,
-          side: THREE.DoubleSide,
-        })
-        const shadowMesh = new THREE.Mesh(new THREE.PlaneGeometry(boxW, boxH), shadowMat)
-        shadowMesh.position.set(shOffX, shOffY, -0.009)
-        layerGroup.add(shadowMesh)
+      // 真实高斯柔化层间阴影面（投射到后方一层，营造明显浮雕感）
+      const shCanvas = shadowCanvases[idx]
+      if (shCanvas) {
+        const shMesh = new THREE.Mesh(
+          new THREE.PlaneGeometry(boxW, boxH),
+          new THREE.MeshBasicMaterial({
+            map: makeTex(shCanvas),
+            transparent: true,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          }),
+        )
+        shMesh.position.set(shOffX, shOffY, -baseGap * 0.42)
+        layerGroup.add(shMesh)
       }
 
-      // 纸张实体（微薄双层叠加营造真实纸张切面厚度）
-      const paperMat = new THREE.MeshStandardMaterial({
+      // 纸张实体正面（高自发光忠实还原物理透射色彩，同时保持纸面粗糙哑光质感）
+      const paperMat = new THREE.MeshBasicMaterial({
         map: tex,
-        emissive: new THREE.Color('#ffffff'),
-        emissiveMap: tex,
-        emissiveIntensity: 0.72,
         transparent: true,
-        alphaTest: 0.04,
-        roughness: 0.88,
-        metalness: 0.0,
+        alphaTest: 0.03,
         side: THREE.DoubleSide,
       })
       const frontMesh = new THREE.Mesh(new THREE.PlaneGeometry(boxW, boxH), paperMat)
       layerGroup.add(frontMesh)
 
-      const backThicknessMesh = new THREE.Mesh(
-        new THREE.PlaneGeometry(boxW, boxH),
-        new THREE.MeshBasicMaterial({
-          map: tex,
-          color: 0xffd296,
-          transparent: true,
-          opacity: 0.35 * lighting.rimLightIntensity,
-          alphaTest: 0.05,
-          side: THREE.DoubleSide,
-        }),
-      )
-      backThicknessMesh.position.z = -0.0028
-      layerGroup.add(backThicknessMesh)
+      // 纸张微厚度背面切边（2 层微距叠加，侧看呈现真实特种卡纸厚度）
+      const edgeMat = new THREE.MeshBasicMaterial({
+        map: tex,
+        color: 0xffe4be,
+        transparent: true,
+        opacity: 0.42 * lighting.rimLightIntensity,
+        alphaTest: 0.05,
+        side: THREE.DoubleSide,
+      })
+      for (const dz of [-0.0026, -0.0052]) {
+        const slice = new THREE.Mesh(new THREE.PlaneGeometry(boxW, boxH), edgeMat)
+        slice.position.z = dz
+        layerGroup.add(slice)
+      }
 
       pushLayerNode(layerGroup)
     }
 
-    // 4. 可选前景帧景装饰层
+    // 4. 可选精细前景植物装饰层
     if (fgCanvas) {
       const fgGroup = new THREE.Group()
-      const fgTex = makeTex(fgCanvas)
-      const fgShadow = new THREE.Mesh(
-        new THREE.PlaneGeometry(boxW, boxH),
-        new THREE.MeshBasicMaterial({
-          map: fgTex,
-          color: 0x040206,
-          transparent: true,
-          opacity: Math.min(0.7, 0.52 * lighting.shadowDepth),
-          depthWrite: false,
-          side: THREE.DoubleSide,
-        }),
-      )
-      fgShadow.position.set(shOffX * 1.2, shOffY * 1.2, -0.01)
-      fgGroup.add(fgShadow)
-
+      if (fgShadowCanvas) {
+        const fgSh = new THREE.Mesh(
+          new THREE.PlaneGeometry(boxW, boxH),
+          new THREE.MeshBasicMaterial({
+            map: makeTex(fgShadowCanvas),
+            transparent: true,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          }),
+        )
+        fgSh.position.set(shOffX * 1.15, shOffY * 1.15, -baseGap * 0.45)
+        fgGroup.add(fgSh)
+      }
       const fgMesh = new THREE.Mesh(
         new THREE.PlaneGeometry(boxW, boxH),
-        new THREE.MeshStandardMaterial({
-          map: fgTex,
-          emissive: new THREE.Color('#ffffff'),
-          emissiveMap: fgTex,
-          emissiveIntensity: 0.45,
+        new THREE.MeshBasicMaterial({
+          map: makeTex(fgCanvas),
           transparent: true,
-          alphaTest: 0.04,
-          roughness: 0.9,
+          alphaTest: 0.03,
           side: THREE.DoubleSide,
         }),
       )
@@ -336,47 +394,55 @@ export class LampPreviewEngine {
       pushLayerNode(fgGroup)
     }
 
-    // 5. 构建与画幅长宽比自适应的高级感立体相框
-    this.buildFrame(boxW, boxH, boxDepth, lamp.frameColor)
+    // 5. 精装立体深框 + 暗房墙面背光溢晕展台
+    const barThick = 0.088
+    this.buildLuxuryFrame(boxW, boxH, boxDepth, barThick, lamp.frameColor)
+    this.buildGalleryBackdrop(boxW, boxH, boxDepth, barThick, lighting)
 
-    // 同步内部环境暖光色温
-    this.warmLight.color.set(
-      lighting.areaStyle === 'solid' ? lighting.areaColor : lighting.areaGradientBottom,
-    )
-    this.warmLight.intensity = 1.2 * lighting.areaIntensity
+    // 同步环境点光源色温
+    const bottomHex =
+      lighting.areaStyle === 'solid'
+        ? lighting.areaColor
+        : lighting.areaStyle === 'gradient'
+          ? lighting.areaGradientBottom
+          : lighting.areaBandColors[2]
+    const topHex =
+      lighting.areaStyle === 'solid'
+        ? lighting.areaColor
+        : lighting.areaStyle === 'gradient'
+          ? lighting.areaGradientTop
+          : lighting.areaBandColors[0]
+
+    this.warmLight.color.set(bottomHex)
+    this.warmLight.intensity = 1.25 * lighting.areaIntensity
+    this.rimLight.color.set(topHex)
+    this.rimLight.intensity = 1.05 * lighting.areaIntensity
   }
 
-  /** 构建黑/棕/白三色高端立体木质/哑光相框与背壳 */
-  private buildFrame(boxW: number, boxH: number, boxDepth: number, colorKey: LampFrameColor): void {
+  /** 构建黑/棕/白三色精装博物馆深相框（含内壁凹槽与细微压线） */
+  private buildLuxuryFrame(
+    boxW: number,
+    boxH: number,
+    boxDepth: number,
+    barThick: number,
+    colorKey: LampFrameColor,
+  ): void {
     const finish = FRAME_FINISH_PALETTE[colorKey]
-    const barThick = 0.072
-    const totalDepth = boxDepth + 0.05
+    const totalDepth = boxDepth + 0.085
 
     const woodTex =
       colorKey === 'walnut'
         ? createWoodTextures(
-            {
-              base: '#5a3622',
-              dark: 'rgba(26, 12, 5, 0.34)',
-              light: 'rgba(155, 108, 68, 0.2)',
-            },
+            { base: '#55321e', dark: 'rgba(22, 10, 4, 0.36)', light: 'rgba(155, 108, 68, 0.18)' },
             601,
           )
         : colorKey === 'obsidian'
           ? createWoodTextures(
-              {
-                base: '#1e1c1b',
-                dark: 'rgba(6, 5, 5, 0.4)',
-                light: 'rgba(62, 58, 54, 0.16)',
-              },
+              { base: '#1a1817', dark: 'rgba(5, 4, 4, 0.45)', light: 'rgba(58, 54, 50, 0.14)' },
               602,
             )
           : createWoodTextures(
-              {
-                base: '#ece5d8',
-                dark: 'rgba(195, 182, 162, 0.18)',
-                light: 'rgba(255, 252, 246, 0.25)',
-              },
+              { base: '#ece5d8', dark: 'rgba(190, 178, 158, 0.16)', light: 'rgba(255, 252, 246, 0.24)' },
               603,
             )
 
@@ -384,15 +450,15 @@ export class LampPreviewEngine {
       color: new THREE.Color(finish.baseHex),
       map: woodTex.map,
       bumpMap: woodTex.bumpMap,
-      bumpScale: colorKey === 'ivory' ? 0.004 : 0.01,
+      bumpScale: colorKey === 'ivory' ? 0.004 : 0.009,
       roughness: finish.roughness,
-      metalness: colorKey === 'obsidian' ? 0.12 : 0.04,
+      metalness: colorKey === 'obsidian' ? 0.14 : 0.04,
     })
 
-    const innerLipMat = new THREE.MeshStandardMaterial({
+    const innerCavityMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(finish.innerHex),
-      roughness: 0.65,
-      metalness: 0.05,
+      roughness: 0.78,
+      metalness: 0.03,
     })
 
     const addBar = (w: number, h: number, d: number, x: number, y: number, z: number, mat = outerMat) => {
@@ -401,22 +467,66 @@ export class LampPreviewEngine {
       this.frameGroup.add(m)
     }
 
-    // 四周主框体
-    addBar(boxW + barThick * 2, barThick, totalDepth, 0, boxH / 2 + barThick / 2, 0)
-    addBar(boxW + barThick * 2, barThick, totalDepth, 0, -boxH / 2 - barThick / 2, 0)
-    addBar(barThick, boxH, totalDepth, -boxW / 2 - barThick / 2, 0, 0)
-    addBar(barThick, boxH, totalDepth, boxW / 2 + barThick / 2, 0, 0)
+    // 四周深框主体（略向前伸出形成真实内凹卡槽）
+    const frameZ = 0.02
+    addBar(boxW + barThick * 2, barThick, totalDepth, 0, boxH / 2 + barThick / 2, frameZ)
+    addBar(boxW + barThick * 2, barThick, totalDepth, 0, -boxH / 2 - barThick / 2, frameZ)
+    addBar(barThick, boxH, totalDepth, -boxW / 2 - barThick / 2, 0, frameZ)
+    addBar(barThick, boxH, totalDepth, boxW / 2 + barThick / 2, 0, frameZ)
 
-    // 精致内沿压线（增添博物馆级装裱层次）
-    const lip = 0.016
-    const frontZ = totalDepth / 2 - 0.008
-    addBar(boxW + lip * 2, lip, 0.018, 0, boxH / 2 + lip / 2, frontZ, innerLipMat)
-    addBar(boxW + lip * 2, lip, 0.018, 0, -boxH / 2 - lip / 2, frontZ, innerLipMat)
-    addBar(lip, boxH, 0.018, -boxW / 2 - lip / 2, 0, frontZ, innerLipMat)
-    addBar(lip, boxH, 0.018, boxW / 2 + lip / 2, 0, frontZ, innerLipMat)
+    // 阶梯状精装内压线（增强画框立体精致度）
+    const lip = 0.018
+    const frontZ = frameZ + totalDepth / 2 - 0.01
+    addBar(boxW + lip * 2, lip, 0.022, 0, boxH / 2 + lip / 2, frontZ, innerCavityMat)
+    addBar(boxW + lip * 2, lip, 0.022, 0, -boxH / 2 - lip / 2, frontZ, innerCavityMat)
+    addBar(lip, boxH, 0.022, -boxW / 2 - lip / 2, 0, frontZ, innerCavityMat)
+    addBar(lip, boxH, 0.022, boxW / 2 + lip / 2, 0, frontZ, innerCavityMat)
 
     // 封闭背板外壳
-    addBar(boxW + barThick * 1.8, boxH + barThick * 1.8, 0.018, 0, 0, -totalDepth / 2 - 0.006, innerLipMat)
+    addBar(boxW + barThick * 1.9, boxH + barThick * 1.9, 0.02, 0, 0, frameZ - totalDepth / 2 - 0.008, innerCavityMat)
+  }
+
+  /** 构建暗房展台墙面、柔和背光溢晕与反光桌面（呼应图2/图3精装实拍氛围） */
+  private buildGalleryBackdrop(
+    boxW: number,
+    boxH: number,
+    boxDepth: number,
+    barThick: number,
+    lighting: LampLightingConfig,
+  ): void {
+    const floorY = -boxH / 2 - barThick - 0.004
+    const wallZ = -boxDepth * 0.5 - 0.42
+
+    // 暗哑展墙
+    const wall = new THREE.Mesh(
+      new THREE.PlaneGeometry(8.5, 5.5),
+      new THREE.MeshStandardMaterial({ color: 0x16141a, roughness: 0.92 }),
+    )
+    wall.position.set(0, 0.5, wallZ)
+    this.backdropGroup.add(wall)
+
+    // 墙面随灯光色温柔和晕开的背光光晕
+    const halo = new THREE.Mesh(
+      new THREE.PlaneGeometry(boxW * 2.55, boxH * 2.35),
+      new THREE.MeshBasicMaterial({
+        map: createWallHaloTexture(lighting),
+        transparent: true,
+        opacity: Math.min(0.65, 0.4 * lighting.areaIntensity),
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    )
+    halo.position.set(0, 0.02, wallZ + 0.01)
+    this.backdropGroup.add(halo)
+
+    // 柔和微反光展台桌面
+    const table = new THREE.Mesh(
+      new THREE.PlaneGeometry(8.5, 4.2),
+      new THREE.MeshStandardMaterial({ color: 0x151214, roughness: 0.42, metalness: 0.08 }),
+    )
+    table.rotation.x = -Math.PI / 2
+    table.position.set(0, floorY, 0.9)
+    this.backdropGroup.add(table)
   }
 
   private clearGroup(group: THREE.Group): void {
@@ -451,14 +561,13 @@ export class LampPreviewEngine {
     if (this.disposed) return
     this.rafId = requestAnimationFrame(this.loop)
 
-    // 平滑插值展开/合拢 Z 轴层叠
     if (Math.abs(this.explodedCurrent - this.explodedTarget) > 0.001) {
       this.explodedCurrent += (this.explodedTarget - this.explodedCurrent) * 0.1
       for (const node of this.layerNodes) {
         node.group.position.z = THREE.MathUtils.lerp(node.baseZ, node.explodedZ, this.explodedCurrent)
       }
-      // 展开时稍微淡隐外框以便完整检视每一层结构
-      this.frameGroup.position.z = THREE.MathUtils.lerp(0, 0.34, this.explodedCurrent)
+      this.frameGroup.position.z = THREE.MathUtils.lerp(0, 0.42, this.explodedCurrent)
+      this.backdropGroup.visible = this.explodedCurrent < 0.35
     }
 
     if (this.autoRotate) {
@@ -477,6 +586,7 @@ export class LampPreviewEngine {
     this.resizeObserver.disconnect()
     this.clearGroup(this.layersGroup)
     this.clearGroup(this.frameGroup)
+    this.clearGroup(this.backdropGroup)
     this.controls.dispose()
     this.renderer.dispose()
     this.renderer.domElement.remove()

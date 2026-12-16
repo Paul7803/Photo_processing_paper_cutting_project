@@ -9,6 +9,7 @@
  */
 
 import {
+  buildDiffusedLightField,
   FRAME_FINISH_PALETTE,
   renderBackplateCanvas,
   renderBackgroundDecorationCanvas,
@@ -64,7 +65,9 @@ export async function exportPaperCutLampHtml(lamp: PaperCutLamp): Promise<string
   const finish = FRAME_FINISH_PALETTE[lamp.frameColor]
   const { lighting } = lamp
 
-  const backplateUrl = renderBackplateCanvas(lighting, w, h, 1.0).toDataURL('image/png')
+  const backplateCanvas = renderBackplateCanvas(lighting, w, h, 1.0)
+  const lightField = buildDiffusedLightField(backplateCanvas, lighting.scatterStrength)
+  const backplateUrl = backplateCanvas.toDataURL('image/png')
   const bgCanvas = renderBackgroundDecorationCanvas(lamp.background, w, h)
   const bgUrl = bgCanvas ? bgCanvas.toDataURL('image/png') : null
 
@@ -81,6 +84,7 @@ export async function exportPaperCutLampHtml(lamp: PaperCutLamp): Promise<string
       h,
       l.translucency,
       1.0,
+      lightField,
     )
     const emitterBefore =
       lighting.mode === 'interlayer' && i === Math.max(0, Math.min(visibleLayers.length - 1, lighting.activeInterLayerIndex))
@@ -99,8 +103,9 @@ export async function exportPaperCutLampHtml(lamp: PaperCutLamp): Promise<string
           lighting,
           w,
           h,
-          0.85,
+          0.82,
           1.0,
+          lightField,
         )
       ).toDataURL('image/png')
     : null

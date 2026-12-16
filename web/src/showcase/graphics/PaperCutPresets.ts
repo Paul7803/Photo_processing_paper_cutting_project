@@ -397,7 +397,7 @@ export function renderPaperCutMotifDataUrl(
   return canvas.toDataURL('image/png')
 }
 
-export type LampPresetKey = 'palace-bridge' | 'pavilion-crane' | 'pine-moon' | 'peony-blossom'
+export type LampPresetKey = 'palace-bridge' | 'forest-deer' | 'pavilion-crane' | 'pine-moon'
 
 export interface LampPresetMeta {
   key: LampPresetKey
@@ -408,10 +408,10 @@ export interface LampPresetMeta {
 }
 
 export const LAMP_PRESETS: LampPresetMeta[] = [
-  { key: 'palace-bridge', title: '廊桥古阁', subtitle: '4:3 横幅 · 远山古楼廊桥三层', width: 640, height: 480 },
-  { key: 'pavilion-crane', title: '亭台仙鹤', subtitle: '3:4 竖幅 · 重檐亭台飞鹤三层', width: 480, height: 640 },
-  { key: 'pine-moon', title: '松月山水', subtitle: '4:3 横幅 · 苍松明月远峰三层', width: 640, height: 480 },
-  { key: 'peony-blossom', title: '花开富贵', subtitle: '1:1 方幅 · 团花牡丹窗棂三层', width: 520, height: 520 },
+  { key: 'palace-bridge', title: '盛世廊桥', subtitle: '4:3 横幅 · 宫殿廊桥城楼 4 层精刻', width: 640, height: 480 },
+  { key: 'forest-deer', title: '林间灵鹿', subtitle: '3:4 竖幅 · 瀑布幽谷灵鹿 5 层景深', width: 480, height: 640 },
+  { key: 'pavilion-crane', title: '亭台仙鹤', subtitle: '3:4 竖幅 · 重檐亭台飞鹤 4 层', width: 480, height: 640 },
+  { key: 'pine-moon', title: '松月山水', subtitle: '4:3 横幅 · 苍松明月孤舟 4 层', width: 640, height: 480 },
 ]
 
 /** 辅助绘制白色（纸张实体）于黑底（镂空透光）上的单层掩码 */
@@ -489,7 +489,7 @@ function drawPavilion(
   ctx.restore()
 }
 
-/** 生成 3 层真实错落景深的中国风纸雕灯掩码 */
+/** 生成精装级多层次中国风纸雕灯掩码（4~5层递进景深，对标实物纸雕灯精刻效果） */
 export function buildPresetLampLayers(key: LampPresetKey): {
   width: number
   height: number
@@ -499,118 +499,375 @@ export function buildPresetLampLayers(key: LampPresetKey): {
   const meta = LAMP_PRESETS.find((p) => p.key === key) ?? LAMP_PRESETS[0]
   const { width: w, height: h } = meta
 
-  let m0 = ''
-  let m1 = ''
-  let m2 = ''
+  const layers: LampPaperLayer[] = []
+  let sourceDataUrl = ''
 
   if (key === 'palace-bridge') {
-    // 第1层：远山云雾 + 远塔
-    m0 = drawMaskLayer(w, h, (ctx) => {
+    // 对标图2：盛世古阁廊桥城楼 4 层立体纸雕
+    // L1: 远山层峦叠嶂 + 远塔山寺
+    const l0 = drawMaskLayer(w, h, (ctx) => {
       ctx.beginPath()
       ctx.moveTo(0, h)
-      ctx.lineTo(0, h * 0.62)
-      ctx.quadraticCurveTo(w * 0.16, h * 0.36, w * 0.34, h * 0.54)
-      ctx.quadraticCurveTo(w * 0.56, h * 0.28, w * 0.78, h * 0.48)
-      ctx.quadraticCurveTo(w * 0.9, h * 0.38, w, h * 0.5)
+      ctx.lineTo(0, h * 0.52)
+      ctx.quadraticCurveTo(w * 0.16, h * 0.28, w * 0.34, h * 0.44)
+      ctx.quadraticCurveTo(w * 0.54, h * 0.18, w * 0.74, h * 0.4)
+      ctx.quadraticCurveTo(w * 0.88, h * 0.26, w, h * 0.42)
       ctx.lineTo(w, h)
       ctx.closePath()
       ctx.fill()
-      // 远山古塔剪影
-      ctx.fillRect(w * 0.73, h * 0.27, w * 0.022, h * 0.17)
+
+      // 山脊细雕镂空云带
+      ctx.fillStyle = '#000000'
+      ctx.beginPath()
+      ctx.ellipse(w * 0.52, h * 0.37, w * 0.14, h * 0.025, -0.1, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#ffffff'
+
+      // 远山古塔
+      ctx.fillRect(w * 0.73, h * 0.18, w * 0.018, h * 0.16)
       for (let t = 0; t < 4; t++) {
-        const ty = h * (0.29 + t * 0.036)
-        const tw = w * (0.028 + t * 0.009)
+        const ty = h * (0.2 + t * 0.032)
+        const tw = w * (0.022 + t * 0.007)
         ctx.beginPath()
-        ctx.moveTo(w * 0.741 - tw, ty)
-        ctx.lineTo(w * 0.741, ty - h * 0.022)
-        ctx.lineTo(w * 0.741 + tw, ty)
+        ctx.moveTo(w * 0.739 - tw, ty)
+        ctx.lineTo(w * 0.739, ty - h * 0.02)
+        ctx.lineTo(w * 0.739 + tw, ty)
         ctx.closePath()
         ctx.fill()
       }
     })
 
-    // 第2层：中景廊桥与重檐阁楼
-    m1 = drawMaskLayer(w, h, (ctx) => {
-      // 中景山坡
+    // L2: 中远拱形廊桥与河岸重檐阁楼
+    const l1 = drawMaskLayer(w, h, (ctx) => {
       ctx.beginPath()
       ctx.moveTo(0, h)
-      ctx.lineTo(0, h * 0.72)
-      ctx.quadraticCurveTo(w * 0.28, h * 0.6, w * 0.52, h * 0.72)
-      ctx.quadraticCurveTo(w * 0.76, h * 0.58, w, h * 0.68)
+      ctx.lineTo(0, h * 0.66)
+      ctx.quadraticCurveTo(w * 0.24, h * 0.54, w * 0.48, h * 0.64)
+      ctx.quadraticCurveTo(w * 0.74, h * 0.52, w, h * 0.62)
       ctx.lineTo(w, h)
       ctx.closePath()
       ctx.fill()
 
-      // 拱形廊桥
-      ctx.lineWidth = h * 0.04
+      // 拱形廊桥主体与雕刻栏柱
+      ctx.lineWidth = h * 0.032
       ctx.beginPath()
-      ctx.arc(w * 0.52, h * 0.86, w * 0.22, Math.PI * 1.12, Math.PI * 1.88)
+      ctx.arc(w * 0.54, h * 0.8, w * 0.22, Math.PI * 1.14, Math.PI * 1.86)
+      ctx.stroke()
+      ctx.lineWidth = h * 0.012
+      ctx.beginPath()
+      ctx.arc(w * 0.54, h * 0.765, w * 0.22, Math.PI * 1.16, Math.PI * 1.84)
       ctx.stroke()
 
-      // 右侧重檐古阁
-      drawPavilion(ctx, w * 0.76, h * 0.69, h / 560)
+      // 河岸水榭亭阁
+      drawPavilion(ctx, w * 0.48, h * 0.63, h / 650)
+      drawPavilion(ctx, w * 0.79, h * 0.62, h / 580)
     })
 
-    // 第3层：近景城楼大门与苍松
-    m2 = drawMaskLayer(w, h, (ctx) => {
-      // 左侧近景门楼与城墙
-      ctx.fillRect(0, h * 0.74, w * 0.42, h * 0.26)
-      // 拱门洞镂空
+    // L3: 中景檐廊、灯火窗格与右侧楼阁
+    const l2 = drawMaskLayer(w, h, (ctx) => {
+      // 右侧近水古楼（带精致镂空窗列）
+      ctx.fillRect(w * 0.72, h * 0.54, w * 0.28, h * 0.46)
+      drawPavilion(ctx, w * 0.85, h * 0.56, h / 540)
+      ctx.fillStyle = '#000000'
+      for (let i = 0; i < 4; i++) {
+        ctx.fillRect(w * (0.76 + i * 0.048), h * 0.64, w * 0.026, h * 0.055)
+      }
+      ctx.fillStyle = '#ffffff'
+
+      // 底部石栏与古桥小径
+      ctx.fillRect(w * 0.34, h * 0.78, w * 0.44, h * 0.22)
+      // 栏杆上远眺的行人剪影
+      for (const px of [w * 0.51, w * 0.64]) {
+        ctx.beginPath()
+        ctx.arc(px, h * 0.742, 4.2, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.fillRect(px - 3, h * 0.748, 6, h * 0.036)
+      }
+    })
+
+    // L4: 近景宏伟城门主楼（带发光拱门洞、门洞行人、双层重檐发光窗列）
+    const l3 = drawMaskLayer(w, h, (ctx) => {
+      // 底部厚重城墙与城台
+      ctx.fillRect(0, h * 0.78, w * 0.46, h * 0.22)
+      ctx.fillRect(w * 0.46, h * 0.84, w * 0.54, h * 0.16)
+
+      // 城墙镂空拱形大门洞 + 洞中行走旅人剪影
       ctx.fillStyle = '#000000'
       ctx.beginPath()
-      ctx.arc(w * 0.21, h * 0.9, w * 0.055, Math.PI, 0)
-      ctx.lineTo(w * 0.265, h)
-      ctx.lineTo(w * 0.155, h)
+      ctx.arc(w * 0.24, h * 0.91, w * 0.046, Math.PI, 0)
+      ctx.lineTo(w * 0.286, h)
+      ctx.lineTo(w * 0.194, h)
       ctx.closePath()
       ctx.fill()
-
       ctx.fillStyle = '#ffffff'
-      drawPavilion(ctx, w * 0.21, h * 0.75, h / 500)
-
-      // 右侧近景松石
       ctx.beginPath()
-      ctx.moveTo(w, h)
-      ctx.lineTo(w * 0.78, h)
-      ctx.quadraticCurveTo(w * 0.88, h * 0.76, w, h * 0.72)
+      ctx.arc(w * 0.232, h * 0.93, 3.6, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillRect(w * 0.229, h * 0.935, 5, h * 0.055)
+
+      // 主城楼重檐飞阁
+      drawPavilion(ctx, w * 0.24, h * 0.78, h / 430)
+
+      // 城楼墙体雕出精致成排透光长窗（对标图2发光灯楼窗口）
+      ctx.fillStyle = '#000000'
+      for (let r = 0; r < 2; r++) {
+        const wy = h * (0.655 + r * 0.075)
+        for (let c = 0; c < 7; c++) {
+          ctx.fillRect(w * (0.145 + c * 0.028), wy, w * 0.016, h * 0.032)
+        }
+      }
+      ctx.fillStyle = '#ffffff'
+    })
+
+    layers.push(
+      { id: 'pal_l0', name: '远景 · 云峰古塔层', depthIndex: 0, maskDataUrl: l0, translucency: 1.08, visible: true },
+      { id: 'pal_l1', name: '中远 · 拱桥水榭层', depthIndex: 1, maskDataUrl: l1, translucency: 0.94, visible: true },
+      { id: 'pal_l2', name: '中景 · 檐廊阁楼层', depthIndex: 2, maskDataUrl: l2, translucency: 0.8, visible: true },
+      { id: 'pal_l3', name: '近景 · 城门主楼层', depthIndex: 3, maskDataUrl: l3, translucency: 0.66, visible: true },
+    )
+    sourceDataUrl = l3
+  } else if (key === 'forest-deer') {
+    // 对标图3：5 层同心幽谷瀑布与林间灵鹿（极具立体浮雕纵深感）
+    const drawCavePortal = (
+      ctx: CanvasRenderingContext2D,
+      insetX: number,
+      insetTop: number,
+      insetBottom: number,
+      wobbleSeed: number,
+    ) => {
+      // 全纸底，再挖出不规则自然洞窟/林谷窗洞（层层递进收窄产生强烈隧道景深！）
+      ctx.fillRect(0, 0, w, h)
+      ctx.fillStyle = '#000000'
+      ctx.beginPath()
+      const left = w * insetX
+      const right = w * (1 - insetX)
+      const top = h * insetTop
+      const bottom = h * (1 - insetBottom)
+      const steps = 18
+      // 左壁自上而下
+      ctx.moveTo(left + Math.sin(wobbleSeed) * 8, top + 16)
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps
+        const y = top + t * (bottom - top)
+        const x = left + Math.sin(t * 7.5 + wobbleSeed) * w * 0.032 + Math.cos(t * 13 + wobbleSeed) * w * 0.015
+        ctx.lineTo(x, y)
+      }
+      // 底部微起伏草线
+      for (let i = 0; i <= 12; i++) {
+        const t = i / 12
+        const x = left + t * (right - left)
+        const y = bottom - Math.sin(t * Math.PI) * h * 0.02 + Math.sin(t * 16 + wobbleSeed) * 5
+        ctx.lineTo(x, y)
+      }
+      // 右壁自下而上
+      for (let i = steps; i >= 0; i--) {
+        const t = i / steps
+        const y = top + t * (bottom - top)
+        const x = right - Math.sin(t * 6.8 + wobbleSeed + 1.4) * w * 0.034 - Math.cos(t * 11 + wobbleSeed) * w * 0.014
+        ctx.lineTo(x, y)
+      }
+      // 拱形洞顶
+      ctx.quadraticCurveTo(w * 0.5, top - h * 0.035, left + Math.sin(wobbleSeed) * 8, top + 16)
       ctx.closePath()
       ctx.fill()
+      ctx.fillStyle = '#ffffff'
+    }
+
+    // L1: 最远层（深谷飞瀑光隙）
+    const l0 = drawMaskLayer(w, h, (ctx) => {
+      drawCavePortal(ctx, 0.28, 0.16, 0.22, 1.1)
+      // 细流瀑布垂丝
+      ctx.fillRect(w * 0.455, h * 0.16, w * 0.018, h * 0.36)
+      ctx.fillRect(w * 0.515, h * 0.18, w * 0.014, h * 0.32)
+      ctx.fillStyle = '#000000'
+      ctx.fillRect(w * 0.461, h * 0.24, w * 0.006, h * 0.14)
+      ctx.fillStyle = '#ffffff'
     })
+
+    // L2: 中远岩壁与垂藤
+    const l1 = drawMaskLayer(w, h, (ctx) => {
+      drawCavePortal(ctx, 0.22, 0.12, 0.18, 2.5)
+      // 垂落细藤蔓与远坡
+      ctx.lineWidth = 5
+      ctx.beginPath()
+      ctx.moveTo(w * 0.34, h * 0.11)
+      ctx.quadraticCurveTo(w * 0.38, h * 0.24, w * 0.35, h * 0.34)
+      ctx.moveTo(w * 0.68, h * 0.12)
+      ctx.quadraticCurveTo(w * 0.64, h * 0.22, w * 0.67, h * 0.3)
+      ctx.stroke()
+    })
+
+    // L3: 中景林木枝干与山石
+    const l2 = drawMaskLayer(w, h, (ctx) => {
+      drawCavePortal(ctx, 0.16, 0.09, 0.15, 4.0)
+      // 上方探入松枝
+      ctx.lineWidth = 10
+      ctx.beginPath()
+      ctx.moveTo(w * 0.14, h * 0.23)
+      ctx.quadraticCurveTo(w * 0.34, h * 0.21, w * 0.52, h * 0.25)
+      ctx.moveTo(w * 0.86, h * 0.31)
+      ctx.quadraticCurveTo(w * 0.66, h * 0.29, w * 0.52, h * 0.33)
+      ctx.stroke()
+      for (const [px, py, rx] of [
+        [w * 0.34, h * 0.21, 32],
+        [w * 0.46, h * 0.24, 28],
+        [w * 0.66, h * 0.29, 34],
+        [w * 0.56, h * 0.32, 26],
+      ]) {
+        ctx.beginPath()
+        ctx.ellipse(px, py, rx, 11, 0, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    })
+
+    // L4: 近景林间蕨类灌木与山坡
+    const l3 = drawMaskLayer(w, h, (ctx) => {
+      drawCavePortal(ctx, 0.11, 0.06, 0.13, 5.7)
+      // 左右精刻蕨叶与花丛
+      const drawFern = (fx: number, fy: number, dir: number, len: number) => {
+        ctx.save()
+        ctx.translate(fx, fy)
+        ctx.lineWidth = 4
+        ctx.beginPath()
+        ctx.moveTo(0, 0)
+        ctx.quadraticCurveTo(dir * len * 0.5, -len * 0.55, dir * len, -len * 0.38)
+        ctx.stroke()
+        for (let k = 1; k <= 7; k++) {
+          const t = k / 7
+          const lx = dir * len * t
+          const ly = -len * (0.48 * Math.sin(t * Math.PI * 0.72))
+          ctx.beginPath()
+          ctx.ellipse(lx, ly - 5, 11 * (1 - t * 0.4), 3.6, dir * -0.5, 0, Math.PI * 2)
+          ctx.fill()
+        }
+        ctx.restore()
+      }
+      drawFern(w * 0.12, h * 0.85, 1, w * 0.22)
+      drawFern(w * 0.88, h * 0.85, -1, w * 0.24)
+      drawFern(w * 0.86, h * 0.7, -1, w * 0.2)
+    })
+
+    // L5: 前景优雅雄鹿剪影 + 细密林间草尖
+    const l4 = drawMaskLayer(w, h, (ctx) => {
+      drawCavePortal(ctx, 0.07, 0.045, 0.11, 7.2)
+
+      // 底部细腻尖草丛
+      for (let x = w * 0.08; x <= w * 0.92; x += 9) {
+        const gh = 14 + Math.sin(x * 0.13) * 8 + (x % 3) * 4
+        ctx.beginPath()
+        ctx.moveTo(x - 3, h * 0.9)
+        ctx.lineTo(x + Math.sin(x) * 4, h * 0.89 - gh)
+        ctx.lineTo(x + 3, h * 0.9)
+        ctx.closePath()
+        ctx.fill()
+      }
+
+      // 灵鹿剪影（躯干、修长四肢、抬起前蹄、昂首回望、繁复鹿角）
+      ctx.save()
+      ctx.translate(w * 0.5, h * 0.72)
+      const s = w / 480
+      ctx.scale(s, s)
+      // 躯干
+      ctx.beginPath()
+      ctx.ellipse(8, 2, 56, 25, -0.06, 0, Math.PI * 2)
+      ctx.fill()
+      // 优美修长颈部与鹿首
+      ctx.beginPath()
+      ctx.moveTo(-36, -8)
+      ctx.quadraticCurveTo(-52, -44, -46, -78)
+      ctx.lineTo(-32, -82)
+      ctx.quadraticCurveTo(-24, -42, -14, -12)
+      ctx.closePath()
+      ctx.fill()
+      ctx.beginPath()
+      ctx.ellipse(-52, -82, 20, 11, -0.22, 0, Math.PI * 2)
+      ctx.fill()
+      // 鹿耳
+      ctx.beginPath()
+      ctx.ellipse(-34, -93, 9, 4, -0.7, 0, Math.PI * 2)
+      ctx.fill()
+      // 分叉鹿角
+      ctx.lineWidth = 4.2
+      ctx.beginPath()
+      ctx.moveTo(-42, -90)
+      ctx.quadraticCurveTo(-56, -122, -74, -138)
+      ctx.moveTo(-54, -110)
+      ctx.lineTo(-68, -116)
+      ctx.moveTo(-62, -124)
+      ctx.lineTo(-56, -142)
+      ctx.moveTo(-38, -91)
+      ctx.quadraticCurveTo(-30, -124, -16, -142)
+      ctx.moveTo(-30, -112)
+      ctx.lineTo(-42, -126)
+      ctx.moveTo(-24, -126)
+      ctx.lineTo(-8, -134)
+      ctx.stroke()
+
+      // 四肢（前左蹄优雅轻抬，其余三蹄稳立草地）
+      ctx.lineWidth = 9
+      ctx.beginPath()
+      // 抬起的前腿
+      ctx.moveTo(-30, 16)
+      ctx.lineTo(-46, 46)
+      ctx.lineTo(-32, 74)
+      // 支撑的前腿
+      ctx.moveTo(-18, 16)
+      ctx.lineTo(-20, 96)
+      // 后腿两支
+      ctx.moveTo(42, 14)
+      ctx.lineTo(54, 52)
+      ctx.lineTo(44, 96)
+      ctx.moveTo(54, 12)
+      ctx.lineTo(66, 54)
+      ctx.lineTo(64, 96)
+      ctx.stroke()
+      // 小短尾
+      ctx.beginPath()
+      ctx.ellipse(65, -4, 9, 5, -0.5, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.restore()
+    })
+
+    layers.push(
+      { id: 'deer_l0', name: '远景 · 幽谷瀑布层', depthIndex: 0, maskDataUrl: l0, translucency: 1.12, visible: true },
+      { id: 'deer_l1', name: '中远 · 岩壁垂藤层', depthIndex: 1, maskDataUrl: l1, translucency: 0.98, visible: true },
+      { id: 'deer_l2', name: '中景 · 松枝洞谷层', depthIndex: 2, maskDataUrl: l2, translucency: 0.86, visible: true },
+      { id: 'deer_l3', name: '近景 · 蕨草灌木层', depthIndex: 3, maskDataUrl: l3, translucency: 0.74, visible: true },
+      { id: 'deer_l4', name: '前景 · 林间灵鹿层', depthIndex: 4, maskDataUrl: l4, translucency: 0.64, visible: true },
+    )
+    sourceDataUrl = l4
   } else if (key === 'pavilion-crane') {
-    m0 = drawMaskLayer(w, h, (ctx) => {
+    const l0 = drawMaskLayer(w, h, (ctx) => {
       ctx.beginPath()
       ctx.moveTo(0, h)
-      ctx.lineTo(0, h * 0.64)
-      ctx.quadraticCurveTo(w * 0.3, h * 0.48, w * 0.56, h * 0.6)
-      ctx.quadraticCurveTo(w * 0.82, h * 0.46, w, h * 0.58)
+      ctx.lineTo(0, h * 0.62)
+      ctx.quadraticCurveTo(w * 0.3, h * 0.44, w * 0.56, h * 0.58)
+      ctx.quadraticCurveTo(w * 0.82, h * 0.42, w, h * 0.56)
       ctx.lineTo(w, h)
       ctx.closePath()
       ctx.fill()
-      // 祥云带
       for (const [cx, cy, r] of [
         [w * 0.24, h * 0.35, 22],
-        [w * 0.31, h * 0.34, 17],
+        [w * 0.32, h * 0.34, 16],
         [w * 0.74, h * 0.29, 20],
-        [w * 0.8, h * 0.3, 15],
+        [w * 0.81, h * 0.3, 14],
       ]) {
         ctx.beginPath()
         ctx.arc(cx, cy, r, 0, Math.PI * 2)
         ctx.fill()
       }
     })
-
-    m1 = drawMaskLayer(w, h, (ctx) => {
+    const l1 = drawMaskLayer(w, h, (ctx) => {
       ctx.beginPath()
       ctx.moveTo(0, h)
-      ctx.lineTo(0, h * 0.78)
-      ctx.quadraticCurveTo(w * 0.5, h * 0.69, w, h * 0.78)
+      ctx.lineTo(0, h * 0.72)
+      ctx.quadraticCurveTo(w * 0.5, h * 0.62, w, h * 0.72)
       ctx.lineTo(w, h)
       ctx.closePath()
       ctx.fill()
-      drawPavilion(ctx, w * 0.5, h * 0.77, w / 370)
-      // 展翅仙鹤
       for (const [cx, cy, sc] of [
-        [w * 0.3, h * 0.28, 0.85],
-        [w * 0.72, h * 0.22, 0.72],
+        [w * 0.28, h * 0.27, 0.88],
+        [w * 0.73, h * 0.22, 0.74],
       ]) {
         ctx.save()
         ctx.translate(cx, cy)
@@ -625,193 +882,151 @@ export function buildPresetLampLayers(key: LampPresetKey): {
         ctx.restore()
       }
     })
-
-    m2 = drawMaskLayer(w, h, (ctx) => {
-      // 近景左右石阶与回纹栏杆
+    const l2 = drawMaskLayer(w, h, (ctx) => {
       ctx.beginPath()
       ctx.moveTo(0, h)
-      ctx.lineTo(0, h * 0.82)
-      ctx.quadraticCurveTo(w * 0.24, h * 0.79, w * 0.36, h)
+      ctx.lineTo(0, h * 0.8)
+      ctx.quadraticCurveTo(w * 0.5, h * 0.72, w, h * 0.8)
+      ctx.lineTo(w, h)
       ctx.closePath()
       ctx.fill()
-
+      drawPavilion(ctx, w * 0.5, h * 0.78, w / 360)
+    })
+    const l3 = drawMaskLayer(w, h, (ctx) => {
+      ctx.beginPath()
+      ctx.moveTo(0, h)
+      ctx.lineTo(0, h * 0.84)
+      ctx.quadraticCurveTo(w * 0.24, h * 0.8, w * 0.38, h)
+      ctx.closePath()
+      ctx.fill()
       ctx.beginPath()
       ctx.moveTo(w, h)
-      ctx.lineTo(w, h * 0.8)
-      ctx.quadraticCurveTo(w * 0.76, h * 0.78, w * 0.64, h)
+      ctx.lineTo(w, h * 0.82)
+      ctx.quadraticCurveTo(w * 0.76, h * 0.79, w * 0.62, h)
       ctx.closePath()
       ctx.fill()
-
-      // 左上探出松枝
-      ctx.lineWidth = 14
-      ctx.beginPath()
-      ctx.moveTo(0, h * 0.16)
-      ctx.quadraticCurveTo(w * 0.18, h * 0.14, w * 0.34, h * 0.2)
-      ctx.stroke()
-      for (const [px, py, rx] of [
-        [w * 0.16, h * 0.13, 38],
-        [w * 0.29, h * 0.18, 34],
-        [w * 0.09, h * 0.2, 30],
-      ]) {
-        ctx.beginPath()
-        ctx.ellipse(px, py, rx, 14, 0, 0, Math.PI * 2)
-        ctx.fill()
-      }
     })
-  } else if (key === 'pine-moon') {
-    m0 = drawMaskLayer(w, h, (ctx) => {
+    layers.push(
+      { id: 'pav_l0', name: '远景 · 云山层', depthIndex: 0, maskDataUrl: l0, translucency: 1.08, visible: true },
+      { id: 'pav_l1', name: '中远 · 飞鹤层', depthIndex: 1, maskDataUrl: l1, translucency: 0.94, visible: true },
+      { id: 'pav_l2', name: '中景 · 重檐亭台层', depthIndex: 2, maskDataUrl: l2, translucency: 0.78, visible: true },
+      { id: 'pav_l3', name: '近景 · 石阶围合层', depthIndex: 3, maskDataUrl: l3, translucency: 0.66, visible: true },
+    )
+    sourceDataUrl = l2
+  } else {
+    // pine-moon 4 层
+    const l0 = drawMaskLayer(w, h, (ctx) => {
       ctx.beginPath()
       ctx.moveTo(0, h)
-      ctx.lineTo(0, h * 0.58)
-      ctx.quadraticCurveTo(w * 0.24, h * 0.32, w * 0.46, h * 0.56)
-      ctx.quadraticCurveTo(w * 0.72, h * 0.26, w, h * 0.54)
+      ctx.lineTo(0, h * 0.56)
+      ctx.quadraticCurveTo(w * 0.24, h * 0.3, w * 0.48, h * 0.54)
+      ctx.quadraticCurveTo(w * 0.74, h * 0.24, w, h * 0.52)
       ctx.lineTo(w, h)
       ctx.closePath()
       ctx.fill()
     })
-
-    m1 = drawMaskLayer(w, h, (ctx) => {
+    const l1 = drawMaskLayer(w, h, (ctx) => {
       ctx.beginPath()
       ctx.moveTo(0, h)
-      ctx.lineTo(0, h * 0.74)
-      ctx.quadraticCurveTo(w * 0.3, h * 0.56, w * 0.58, h * 0.72)
-      ctx.quadraticCurveTo(w * 0.84, h * 0.6, w, h * 0.72)
+      ctx.lineTo(0, h * 0.68)
+      ctx.quadraticCurveTo(w * 0.34, h * 0.54, w * 0.62, h * 0.68)
+      ctx.quadraticCurveTo(w * 0.84, h * 0.56, w, h * 0.66)
       ctx.lineTo(w, h)
       ctx.closePath()
       ctx.fill()
-      // 湖面孤舟
+    })
+    const l2 = drawMaskLayer(w, h, (ctx) => {
       ctx.beginPath()
-      ctx.moveTo(w * 0.44, h * 0.7)
-      ctx.quadraticCurveTo(w * 0.52, h * 0.76, w * 0.61, h * 0.7)
-      ctx.lineTo(w * 0.57, h * 0.68)
-      ctx.lineTo(w * 0.48, h * 0.68)
+      ctx.moveTo(0, h)
+      ctx.lineTo(0, h * 0.8)
+      ctx.quadraticCurveTo(w * 0.5, h * 0.75, w, h * 0.8)
+      ctx.lineTo(w, h)
+      ctx.closePath()
+      ctx.fill()
+      // 湖面孤舟与渔翁
+      ctx.beginPath()
+      ctx.moveTo(w * 0.44, h * 0.74)
+      ctx.quadraticCurveTo(w * 0.53, h * 0.8, w * 0.63, h * 0.74)
+      ctx.lineTo(w * 0.59, h * 0.72)
+      ctx.lineTo(w * 0.48, h * 0.72)
       ctx.closePath()
       ctx.fill()
       ctx.beginPath()
-      ctx.arc(w * 0.51, h * 0.66, 7, 0, Math.PI * 2)
+      ctx.arc(w * 0.51, h * 0.695, 7, 0, Math.PI * 2)
       ctx.fill()
     })
-
-    m2 = drawMaskLayer(w, h, (ctx) => {
-      // 苍劲迎客松
-      ctx.lineWidth = 22
+    const l3 = drawMaskLayer(w, h, (ctx) => {
+      ctx.lineWidth = 20
       ctx.beginPath()
       ctx.moveTo(w * 0.08, h)
-      ctx.bezierCurveTo(w * 0.16, h * 0.7, w * 0.1, h * 0.45, w * 0.28, h * 0.36)
-      ctx.quadraticCurveTo(w * 0.42, h * 0.3, w * 0.54, h * 0.38)
+      ctx.bezierCurveTo(w * 0.16, h * 0.7, w * 0.1, h * 0.44, w * 0.28, h * 0.35)
+      ctx.quadraticCurveTo(w * 0.42, h * 0.29, w * 0.54, h * 0.36)
       ctx.stroke()
       for (const [px, py, rx] of [
-        [w * 0.26, h * 0.34, 62],
-        [w * 0.42, h * 0.33, 56],
-        [w * 0.54, h * 0.38, 44],
-        [w * 0.16, h * 0.48, 46],
+        [w * 0.26, h * 0.33, 58],
+        [w * 0.42, h * 0.32, 52],
+        [w * 0.54, h * 0.36, 42],
+        [w * 0.16, h * 0.46, 44],
       ]) {
         ctx.beginPath()
-        ctx.ellipse(px, py, rx, 19, 0, 0, Math.PI * 2)
+        ctx.ellipse(px, py, rx, 17, 0, 0, Math.PI * 2)
         ctx.fill()
       }
-      // 右下石岸
       ctx.beginPath()
       ctx.moveTo(w, h)
-      ctx.lineTo(w * 0.72, h)
-      ctx.quadraticCurveTo(w * 0.85, h * 0.78, w, h * 0.76)
+      ctx.lineTo(w * 0.74, h)
+      ctx.quadraticCurveTo(w * 0.86, h * 0.78, w, h * 0.76)
       ctx.closePath()
       ctx.fill()
     })
-  } else {
-    // peony-blossom
-    m0 = drawMaskLayer(w, h, (ctx) => {
-      // 远景圆窗透光环
-      ctx.fillRect(0, 0, w, h)
-      ctx.fillStyle = '#000000'
-      ctx.beginPath()
-      ctx.arc(w / 2, h / 2, Math.min(w, h) * 0.42, 0, Math.PI * 2)
-      ctx.fill()
-    })
-    m1 = drawMaskLayer(w, h, (ctx) => {
-      // 盛放牡丹外瓣
-      ctx.save()
-      ctx.translate(w / 2, h / 2)
-      for (let i = 0; i < 10; i++) {
-        ctx.rotate((Math.PI * 2) / 10)
-        ctx.beginPath()
-        ctx.ellipse(0, -h * 0.22, w * 0.08, h * 0.13, 0, 0, Math.PI * 2)
-        ctx.fill()
-      }
-      ctx.fillStyle = '#000000'
-      ctx.beginPath()
-      ctx.arc(0, 0, w * 0.11, 0, Math.PI * 2)
-      ctx.fill()
-      ctx.restore()
-    })
-    m2 = drawMaskLayer(w, h, (ctx) => {
-      // 前景回纹边角与花蕊枝叶
-      ctx.save()
-      ctx.translate(w / 2, h / 2)
-      for (let i = 0; i < 6; i++) {
-        ctx.rotate((Math.PI * 2) / 6)
-        ctx.beginPath()
-        ctx.ellipse(0, -h * 0.09, w * 0.036, h * 0.065, 0, 0, Math.PI * 2)
-        ctx.fill()
-      }
-      ctx.restore()
-      // 四角枝叶围合
-      for (const [cx, cy] of [
-        [w * 0.12, h * 0.12],
-        [w * 0.88, h * 0.12],
-        [w * 0.12, h * 0.88],
-        [w * 0.88, h * 0.88],
-      ]) {
-        ctx.beginPath()
-        ctx.arc(cx, cy, w * 0.11, 0, Math.PI * 2)
-        ctx.fill()
-      }
-    })
+    layers.push(
+      { id: 'pm_l0', name: '远景 · 叠峰层', depthIndex: 0, maskDataUrl: l0, translucency: 1.08, visible: true },
+      { id: 'pm_l1', name: '中远 · 烟波山岸层', depthIndex: 1, maskDataUrl: l1, translucency: 0.94, visible: true },
+      { id: 'pm_l2', name: '中景 · 孤舟渔火层', depthIndex: 2, maskDataUrl: l2, translucency: 0.78, visible: true },
+      { id: 'pm_l3', name: '近景 · 迎客苍松层', depthIndex: 3, maskDataUrl: l3, translucency: 0.66, visible: true },
+    )
+    sourceDataUrl = l3
   }
 
-  const layers: LampPaperLayer[] = [
-    { id: 'preset_l0', name: '远景层（透光最亮）', depthIndex: 0, maskDataUrl: m0, translucency: 1.05, visible: true },
-    { id: 'preset_l1', name: '中景层（主纹样）', depthIndex: 1, maskDataUrl: m1, translucency: 0.78, visible: true },
-    { id: 'preset_l2', name: '近景层（深色剪影）', depthIndex: 2, maskDataUrl: m2, translucency: 0.48, visible: true },
-  ]
-
-  return { width: w, height: h, layers, sourceDataUrl: m1 }
+  return { width: w, height: h, layers, sourceDataUrl }
 }
 
-/** 创建工作室初始示范纸雕灯（保证工作台首屏即呈现精美质感） */
+/** 创建工作室初始示范纸雕灯（对标图2古阁暖金精装风） */
 export function createInitialShowcaseLamps(): PaperCutLamp[] {
   const palace = buildPresetLampLayers('palace-bridge')
   const lighting = createDefaultLampLighting()
   lighting.areaStyle = 'gradient'
-  lighting.areaGradientTop = '#1c1545'
-  lighting.areaGradientBottom = '#eb7b30'
+  lighting.areaGradientTop = '#522612'
+  lighting.areaGradientBottom = '#ffcf6e'
   lighting.pointKind = 'sun'
   lighting.pointX = 0.54
-  lighting.pointY = 0.38
-  lighting.pointRadius = 0.21
+  lighting.pointY = 0.42
+  lighting.pointRadius = 0.24
+  lighting.shadowDepth = 1.1
+  lighting.rimLightIntensity = 0.95
 
   return [
     {
       id: 'lamp_demo_palace',
-      name: '廊桥古阁 · 暖灯',
+      name: '盛世廊桥 · 精装灯',
       createdAt: Date.now() - 3600_000,
       width: palace.width,
       height: palace.height,
       aspectRatio: palace.width / palace.height,
       sourceDataUrl: palace.sourceDataUrl,
       layerMode: 'depth',
-      frameColor: 'walnut',
+      frameColor: 'obsidian',
       lighting,
-      background: 'stars',
-      foreground: 'pine',
+      background: 'none',
+      foreground: 'canopy',
       layers: palace.layers,
       backendSplit: false,
-      splitNote: '内置三层非遗纸雕灯示范作品',
+      splitNote: '内置四层非遗精刻纸雕灯示范作品',
     },
   ]
 }
 
-/** 创建展览墙初始窗花作品（含不同比例，直接展示自适应框体能力） */
+/** 创建展览墙初始窗花作品（统一采用透明镂空底图，便于实时开关「衬底米白宣纸」） */
 export function createInitialExhibitions(): ExhibitionArtwork[] {
   const specs: Array<{
     id: string
@@ -833,7 +1048,7 @@ export function createInitialExhibitions(): ExhibitionArtwork[] {
   return specs.map((s, idx) => ({
     id: s.id,
     name: s.name,
-    imageDataUrl: renderPaperCutMotifDataUrl(s.motif, { paperBg: s.paperBg, width: s.w, height: s.h }),
+    imageDataUrl: renderPaperCutMotifDataUrl(s.motif, { paperBg: false, width: s.w, height: s.h }),
     width: s.w,
     height: s.h,
     aspectRatio: s.w / s.h,
