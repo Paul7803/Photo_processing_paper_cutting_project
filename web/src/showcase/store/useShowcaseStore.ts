@@ -1,0 +1,198 @@
+/**
+ * 结果展示工作坊状态管理（useShowcaseStore）。
+ *
+ * 集中管理三大核心功能区与全局昼夜时间状态：
+ * 1. 纸雕灯工作台（lamps）：增删改、选中编辑；
+ * 2. 窗花剪纸展览墙（exhibitions）：动态添置、移除、按原图比例自适应；
+ * 3. 「剪纸动起来」展板（animations）：管理 GIF 动图集合；
+ * 4. 24 小时时间系统（time）与视角状态（activeZone）；
+ * 5. 展示工程快照（JSON 导入/导出）。
+ */
+
+import { create } from 'zustand'
+import {
+  createInitialAnimations,
+  createInitialExhibitions,
+  createInitialShowcaseLamps,
+} from '../graphics/PaperCutPresets'
+import type {
+  AnimatedCutItem,
+  ExhibitionArtwork,
+  PaperCutLamp,
+  ShowcaseProjectSnapshot,
+  StudioTimeState,
+  StudioZone,
+} from '../types'
+
+interface ShowcaseState {
+  activeZone: StudioZone
+  time: StudioTimeState
+  lamps: PaperCutLamp[]
+  exhibitions: ExhibitionArtwork[]
+  animations: AnimatedCutItem[]
+
+  /** 当前正在弹窗中编辑的纸雕灯 ID（null 表示新建模式） */
+  lampCreatorOpen: boolean
+  editingLampId: string | null
+  /** 门外空间预留提示弹窗 */
+  doorModalOpen: boolean
+  /** 截图预览图 Data URL */
+  screenshotDataUrl: string | null
+  /** 沉浸全屏模式 */
+  immersive: boolean
+  /** 轻量 Toast 提示 */
+  toastMessage: string | null
+
+  // ---- 视角与弹窗 ----
+  setActiveZone: (zone: StudioZone) => void
+  openLampCreator: (lampId?: string | null) => void
+  closeLampCreator: () => void
+  setDoorModalOpen: (open: boolean) => void
+  setScreenshotDataUrl: (dataUrl: string | null) => void
+  setImmersive: (immersive: boolean) => void
+  showToast: (msg: string) => void
+
+  // ---- 时间系统 ----
+  setTimeEnabled: (enabled: boolean) => void
+  setTimeAutoCycle: (autoCycle: boolean) => void
+  setTimeMinutes: (minutes: number) => void
+  setTimeSpeed: (minutesPerSecond: number) => void
+
+  // ---- 纸雕灯 CRUD ----
+  saveLamp: (lamp: PaperCutLamp) => void
+  removeLamp: (id: string) => void
+
+  // ---- 展览墙 CRUD ----
+  addExhibition: (item: ExhibitionArtwork) => void
+  removeExhibition: (id: string) => void
+
+  // ---- 剪纸动起来 CRUD ----
+  addAnimation: (item: AnimatedCutItem) => void
+  removeAnimation: (id: string) => void
+
+  // ---- 工程序列化 ----
+  exportSnapshot: () => ShowcaseProjectSnapshot
+  importSnapshot: (snapshot: ShowcaseProjectSnapshot) => void
+}
+
+let toastTimer: number | null = null
+
+export const useShowcaseStore = create<ShowcaseState>((set, get) => ({
+  activeZone: 'overview',
+  time: {
+    enabled: true,
+    autoCycle: false,
+    minutes: 6 * 60 + 38, // 06:38 经典晨光开场
+    minutesPerSecond: 24,
+  },
+  lamps: createInitialShowcaseLamps(),
+  exhibitions: createInitialExhibitions(),
+  animations: createInitialAnimations(),
+
+  lampCreatorOpen: false,
+  editingLampId: null,
+  doorModalOpen: false,
+  screenshotDataUrl: null,
+  immersive: false,
+  toastMessage: null,
+
+  setActiveZone: (zone) => set({ activeZone: zone }),
+
+  openLampCreator: (lampId = null) =>
+    set({
+      lampCreatorOpen: true,
+      editingLampId: lampId,
+      activeZone: 'workbench',
+    }),
+
+  closeLampCreator: () => set({ lampCreatorOpen: false, editingLampId: null }),
+
+  setDoorModalOpen: (open) => set({ doorModalOpen: open }),
+
+  setScreenshotDataUrl: (dataUrl) => set({ screenshotDataUrl: dataUrl }),
+
+  setImmersive: (immersive) => set({ immersive }),
+
+  showToast: (msg) => {
+    set({ toastMessage: msg })
+    if (toastTimer !== null) window.clearTimeout(toastTimer)
+    toastTimer = window.setTimeout(() => {
+      set({ toastMessage: null })
+      toastTimer = null
+    }, 2600)
+  },
+
+  setTimeEnabled: (enabled) =>
+    set((s) => ({
+      time: { ...s.time, enabled, autoCycle: enabled ? s.time.autoCycle : false },
+    })),
+
+  setTimeAutoCycle: (autoCycle) =>
+    set((s) => ({
+      time: { ...s.time, enabled: autoCycle ? true : s.time.enabled, autoCycle },
+    })),
+
+  setTimeMinutes: (minutes) =>
+    set((s) => ({
+      time: { ...s.time, minutes: ((minutes % 1440) + 1440) % 1440 },
+    })),
+
+  setTimeSpeed: (minutesPerSecond) =>
+    set((s) => ({ time: { ...s.time, minutesPerSecond } })),
+
+  saveLamp: (lamp) =>
+    set((s) => {
+      const exists = s.lamps.some((l) => l.id === lamp.id)
+      const lamps = exists ? s.lamps.map((l) => (l.id === lamp.id ? lamp : l)) : [...s.lamps, lamp]
+      return { lamps }
+    }),
+
+  removeLamp: (id) =>
+    set((s) => ({
+      lamps: s.lamps.filter((l) => l.id !== id),
+    })),
+
+  addExhibition: (item) =>
+    set((s) => ({
+      exhibitions: [...s.exhibitions, item],
+    })),
+
+  removeExhibition: (id) =>
+    set((s) => ({
+      exhibitions: s.exhibitions.filter((e) => e.id !== id),
+    })),
+
+  addAnimation: (item) =>
+    set((s) => ({
+      animations: [...s.animations, item],
+    })),
+
+  removeAnimation: (id) =>
+    set((s) => ({
+      animations: s.animations.filter((a) => a.id !== id),
+    })),
+
+  exportSnapshot: () => {
+    const s = get()
+    return {
+      version: 2,
+      savedAt: Date.now(),
+      time: s.time,
+      activeZone: s.activeZone,
+      lamps: s.lamps,
+      exhibitions: s.exhibitions,
+      animations: s.animations,
+    }
+  },
+
+  importSnapshot: (snapshot) => {
+    if (!snapshot || typeof snapshot !== 'object') return
+    set((s) => ({
+      time: snapshot.time ? { ...s.time, ...snapshot.time } : s.time,
+      activeZone: snapshot.activeZone ?? 'overview',
+      lamps: Array.isArray(snapshot.lamps) ? snapshot.lamps : s.lamps,
+      exhibitions: Array.isArray(snapshot.exhibitions) ? snapshot.exhibitions : s.exhibitions,
+      animations: Array.isArray(snapshot.animations) ? snapshot.animations : s.animations,
+    }))
+  },
+}))
