@@ -186,23 +186,30 @@ export function ShowcaseStage() {
         </div>
       )}
 
-      {/* 工作室毛玻璃 HUD */}
-      <StudioHud
-        onSelectZone={handleSelectZone}
-        onCaptureScreenshot={handleCaptureScreenshot}
-        onExportSubsceneHtml={(target) => void handleExportSubsceneHtml(target)}
-      />
+      {/* 工作室毛玻璃 HUD 与三大功能区特写抽屉（采用纵向 Flex 布局，确保抽屉永不遮挡顶部 HUD） */}
+      <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between gap-3 p-4 sm:p-5">
+        <StudioHud
+          onSelectZone={handleSelectZone}
+          onCaptureScreenshot={handleCaptureScreenshot}
+          onExportSubsceneHtml={(target) => void handleExportSubsceneHtml(target)}
+        />
 
-      {/* 三大功能区特写抽屉 */}
-      {activeZone === 'workbench' && (
-        <WorkbenchDrawer onCloseToOverview={() => handleSelectZone('overview')} />
-      )}
-      {activeZone === 'gallery' && (
-        <ExhibitionPanel onCloseToOverview={() => handleSelectZone('overview')} />
-      )}
-      {activeZone === 'animate' && (
-        <AnimateBoardPanel onCloseToOverview={() => handleSelectZone('overview')} />
-      )}
+        {activeZone === 'workbench' && (
+          <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-end">
+            <WorkbenchDrawer onCloseToOverview={() => handleSelectZone('overview')} />
+          </div>
+        )}
+        {activeZone === 'gallery' && (
+          <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-start">
+            <ExhibitionPanel onCloseToOverview={() => handleSelectZone('overview')} />
+          </div>
+        )}
+        {activeZone === 'animate' && (
+          <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-end">
+            <AnimateBoardPanel onCloseToOverview={() => handleSelectZone('overview')} />
+          </div>
+        )}
+      </div>
 
       {/* 纸雕灯制作工坊模态框 */}
       <LampCreatorModal />

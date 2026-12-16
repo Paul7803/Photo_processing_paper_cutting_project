@@ -98,10 +98,10 @@ export function StudioHud({ onSelectZone, onCaptureScreenshot, onExportSubsceneH
         }}
       />
 
-      {/* 顶部 HUD */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-wrap items-start justify-between gap-4 p-4 sm:p-5">
+      {/* 顶部 HUD（置于 flex 容器顶部，永不被下方功能抽屉遮挡） */}
+      <div className="pointer-events-none flex shrink-0 flex-wrap items-start justify-between gap-3">
         {/* 左上角：品牌与区域导航 */}
-        <div className="pointer-events-none flex flex-col gap-2.5">
+        <div className="pointer-events-none flex flex-col gap-2">
           <div className="flex items-baseline gap-2.5 pl-1 drop-shadow-[0_2px_10px_rgba(0,0,0,0.6)]">
             <h2 className="font-serif-cn m-0 text-lg font-semibold tracking-[0.18em] text-[#faf2e8]">
               剪纸工作室
@@ -110,14 +110,14 @@ export function StudioHud({ onSelectZone, onCaptureScreenshot, onExportSubsceneH
             <span className="text-xs tracking-[0.08em] text-[#f6e8d6]/80">结果展示</span>
           </div>
 
-          <div className="pointer-events-auto inline-flex flex-wrap items-center gap-1 rounded-full border border-[#ffe0c0]/15 bg-[#18120f]/75 p-1 shadow-[0_8px_26px_rgba(0,0,0,0.36)] backdrop-blur-md">
+          <div className="pointer-events-auto inline-flex flex-wrap items-center gap-0.5 rounded-full border border-[#ffe0c0]/15 bg-[#18120f]/75 p-1 shadow-[0_8px_26px_rgba(0,0,0,0.36)] backdrop-blur-md">
             {NAV_ITEMS.map((item) => {
               const active = activeZone === item.id
               return (
                 <button
                   key={item.id}
                   onClick={() => onSelectZone(item.id)}
-                  className={`rounded-full px-3.5 py-1.5 text-xs transition ${
+                  className={`rounded-full px-3 py-1.5 text-xs transition ${
                     active
                       ? 'bg-gradient-to-b from-[#df3f38] to-[#c22c26] font-medium text-white shadow-[0_2px_10px_rgba(208,52,45,0.45)]'
                       : 'text-[#f0e0cc]/75 hover:bg-[#ffe6c8]/10 hover:text-[#faf2e8]'
@@ -131,7 +131,7 @@ export function StudioHud({ onSelectZone, onCaptureScreenshot, onExportSubsceneH
         </div>
 
         {/* 右上角：可开关 24 小时时间条 + 操作栏 */}
-        <div className="pointer-events-none flex flex-col items-end gap-2.5">
+        <div className="pointer-events-none flex flex-col items-end gap-2">
           {/* 24 小时时间控制条 */}
           <div className="pointer-events-auto flex items-center gap-2.5 rounded-full border border-[#ffe0c0]/15 bg-[#18120f]/78 px-3.5 py-1.5 shadow-[0_8px_26px_rgba(0,0,0,0.36)] backdrop-blur-md">
             {/* 时间总开关 */}
@@ -277,38 +277,40 @@ export function StudioHud({ onSelectZone, onCaptureScreenshot, onExportSubsceneH
         </div>
       </div>
 
-      {/* 右下角：工作室摘要卡片（在全景与门视角下显示，特写时让位给对应功能区抽屉） */}
+      {/* 右下角：工作室摘要卡片（置于 flex 底部安全区，在全景与门视角下显示） */}
       {(activeZone === 'overview' || activeZone === 'door') && (
-        <div className="pointer-events-auto absolute bottom-5 right-5 z-20 w-72 rounded-2xl border border-[#ffe0c0]/15 bg-[#140f0c]/85 p-3.5 shadow-[0_14px_36px_rgba(0,0,0,0.48)] backdrop-blur-lg">
-          <p className="m-0 mb-2.5 text-[11.5px] leading-relaxed text-[#f0e0cc]/75">
-            滚轮缩放、拖拽环视中式剪纸工作室，点击工作台、展览墙、动态展板或木门进入特写。
-          </p>
-          <div className="mb-3 grid grid-cols-3 gap-2">
-            <div className="flex flex-col gap-0.5 rounded-xl border border-[#ffe0c0]/10 bg-[#fff5e8]/5 px-2.5 py-2">
-              <span className="text-lg font-semibold leading-tight tabular-nums text-[#fff6ea]">
-                {lamps.length}
-              </span>
-              <span className="text-[11px] text-[#e8d6c0]/55">纸雕灯</span>
+        <div className="pointer-events-none mt-auto flex justify-end">
+          <div className="pointer-events-auto w-72 rounded-2xl border border-[#ffe0c0]/15 bg-[#140f0c]/85 p-3.5 shadow-[0_14px_36px_rgba(0,0,0,0.48)] backdrop-blur-lg">
+            <p className="m-0 mb-2.5 text-[11.5px] leading-relaxed text-[#f0e0cc]/75">
+              滚轮缩放、拖拽环视中式剪纸工作室，点击工作台、展览墙、动态展板或木门进入特写。
+            </p>
+            <div className="mb-3 grid grid-cols-3 gap-2">
+              <div className="flex flex-col gap-0.5 rounded-xl border border-[#ffe0c0]/10 bg-[#fff5e8]/5 px-2.5 py-2">
+                <span className="text-lg font-semibold leading-tight tabular-nums text-[#fff6ea]">
+                  {lamps.length}
+                </span>
+                <span className="text-[11px] text-[#e8d6c0]/55">纸雕灯</span>
+              </div>
+              <div className="flex flex-col gap-0.5 rounded-xl border border-[#ffe0c0]/10 bg-[#fff5e8]/5 px-2.5 py-2">
+                <span className="text-lg font-semibold leading-tight tabular-nums text-[#fff6ea]">
+                  {exhibitions.length}
+                </span>
+                <span className="text-[11px] text-[#e8d6c0]/55">窗花</span>
+              </div>
+              <div className="flex flex-col gap-0.5 rounded-xl border border-[#ffe0c0]/10 bg-[#fff5e8]/5 px-2.5 py-2">
+                <span className="text-lg font-semibold leading-tight tabular-nums text-[#fff6ea]">
+                  {animations.length}
+                </span>
+                <span className="text-[11px] text-[#e8d6c0]/55">动图</span>
+              </div>
             </div>
-            <div className="flex flex-col gap-0.5 rounded-xl border border-[#ffe0c0]/10 bg-[#fff5e8]/5 px-2.5 py-2">
-              <span className="text-lg font-semibold leading-tight tabular-nums text-[#fff6ea]">
-                {exhibitions.length}
-              </span>
-              <span className="text-[11px] text-[#e8d6c0]/55">窗花</span>
-            </div>
-            <div className="flex flex-col gap-0.5 rounded-xl border border-[#ffe0c0]/10 bg-[#fff5e8]/5 px-2.5 py-2">
-              <span className="text-lg font-semibold leading-tight tabular-nums text-[#fff6ea]">
-                {animations.length}
-              </span>
-              <span className="text-[11px] text-[#e8d6c0]/55">动图</span>
-            </div>
+            <button
+              onClick={() => openLampCreator(null)}
+              className="h-9 w-full rounded-xl bg-gradient-to-b from-[#df3f38] to-[#c42d27] text-xs font-medium tracking-[0.08em] text-white shadow-[0_4px_14px_rgba(206,46,40,0.42)] transition hover:brightness-110 active:scale-[0.99]"
+            >
+              做个纸雕灯
+            </button>
           </div>
-          <button
-            onClick={() => openLampCreator(null)}
-            className="h-9 w-full rounded-xl bg-gradient-to-b from-[#df3f38] to-[#c42d27] text-xs font-medium tracking-[0.08em] text-white shadow-[0_4px_14px_rgba(206,46,40,0.42)] transition hover:brightness-110 active:scale-[0.99]"
-          >
-            做个纸雕灯
-          </button>
         </div>
       )}
     </>

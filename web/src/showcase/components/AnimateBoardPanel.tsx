@@ -93,7 +93,7 @@ export function AnimateBoardPanel({ onCloseToOverview }: Props) {
   }
 
   return (
-    <aside className="pointer-events-auto absolute bottom-5 right-5 z-20 flex max-h-[76vh] w-[390px] max-w-[92vw] flex-col rounded-2xl border border-[#ffe0c0]/18 bg-[#16100d]/90 p-4 shadow-[0_18px_46px_rgba(0,0,0,0.6)] backdrop-blur-xl">
+    <aside className="pointer-events-auto flex max-h-full w-[380px] max-w-[92vw] flex-col rounded-2xl border border-[#ffe0c0]/18 bg-[#16100d]/90 p-4 shadow-[0_18px_46px_rgba(0,0,0,0.6)] backdrop-blur-xl">
       <input
         ref={fileRef}
         type="file"
@@ -132,16 +132,17 @@ export function AnimateBoardPanel({ onCloseToOverview }: Props) {
       {/* 自适应宽高比柔性流式展板 */}
       <div className="flex flex-1 flex-wrap content-start gap-2.5 overflow-y-auto pr-0.5">
         {animations.map((item) => {
-          const basisPx = Math.round(Math.max(105, Math.min(180, 128 * item.aspectRatio)))
+          const clampedRatio = Math.max(0.6, Math.min(1.8, item.aspectRatio || 1))
+          const basisPx = Math.round(126 * clampedRatio)
           return (
             <div
               key={item.id}
-              style={{ flex: `${item.aspectRatio.toFixed(3)} 1 ${basisPx}px` }}
-              className="group relative flex min-w-[110px] flex-col overflow-hidden rounded-xl border border-[#ffe0c0]/14 bg-[#221914] transition hover:border-[#f0b45c]/45"
+              style={{ flex: `${clampedRatio.toFixed(2)} 1 ${basisPx}px` }}
+              className="group relative flex min-w-[110px] max-w-[196px] flex-col overflow-hidden rounded-xl border border-[#ffe0c0]/14 bg-[#221914] transition hover:border-[#f0b45c]/45"
             >
               <div
                 style={{ aspectRatio: `${item.width} / ${item.height}` }}
-                className="relative flex w-full items-center justify-center overflow-hidden bg-[#f3eadb]"
+                className="relative flex max-h-40 w-full items-center justify-center overflow-hidden bg-[#f3eadb]"
               >
                 {item.gifDataUrl ? (
                   <img

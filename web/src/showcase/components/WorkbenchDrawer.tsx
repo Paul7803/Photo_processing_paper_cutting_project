@@ -32,7 +32,7 @@ export function WorkbenchDrawer({ onCloseToOverview }: Props) {
   }
 
   return (
-    <aside className="pointer-events-auto absolute bottom-5 right-5 z-20 flex max-h-[72vh] w-80 flex-col rounded-2xl border border-[#ffe0c0]/18 bg-[#16100d]/88 p-4 shadow-[0_18px_46px_rgba(0,0,0,0.58)] backdrop-blur-xl">
+    <aside className="pointer-events-auto flex max-h-full w-80 flex-col rounded-2xl border border-[#ffe0c0]/18 bg-[#16100d]/88 p-4 shadow-[0_18px_46px_rgba(0,0,0,0.58)] backdrop-blur-xl">
       <div className="mb-3 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <LampDesk className="h-4 w-4 text-[#f5b95b]" />
