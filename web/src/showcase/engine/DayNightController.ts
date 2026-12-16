@@ -33,6 +33,11 @@ export interface LightingSnapshot {
   daySkyOpacity: number
   nightSkyOpacity: number
   windowGlassTint: THREE.Color
+  windowGlassOpacity: number
+  /** 窗外 3D 竹林随昼夜平滑变色（白昼暖青绿 → 夜间深靛蓝黑剪影） */
+  bambooCulmColor: THREE.Color
+  bambooLeafColor: THREE.Color
+  bambooEmissiveIntensity: number
   sunRayOpacity: number
   dustOpacity: number
 
@@ -336,9 +341,13 @@ export function evaluateStudioLighting(minutes: number, timeEnabled: boolean): L
     windowFillIntensity: lerp(k0.windowFillIntensity, k1.windowFillIntensity, u),
     ceilingBounceIntensity: lerp(k0.ceilingBounce, k1.ceilingBounce, u),
     daySkyTint,
-    daySkyOpacity: 1 - nightFactor * 0.92,
-    nightSkyOpacity: nightFactor,
-    windowGlassTint: daySkyTint.clone(),
+    daySkyOpacity: Math.max(0, 1 - nightFactor * 1.04),
+    nightSkyOpacity: smoothstep(nightFactor),
+    windowGlassTint: daySkyTint.clone().lerp(new THREE.Color(0x162742), nightFactor),
+    windowGlassOpacity: lerp(0.68, 0.14, nightFactor),
+    bambooCulmColor: lerpColor(0xb2b682, 0x132234, nightFactor),
+    bambooLeafColor: lerpColor(0xdbe0b4, 0x1b3048, nightFactor),
+    bambooEmissiveIntensity: lerp(0.32, 0.02, nightFactor),
     sunRayOpacity: lerp(k0.sunRayOpacity, k1.sunRayOpacity, u),
     dustOpacity: lerp(0.32, 0.12, nightFactor),
     practicalLampBoost: lerp(k0.practicalBoost, k1.practicalBoost, u),

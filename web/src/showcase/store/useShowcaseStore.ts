@@ -34,6 +34,8 @@ interface ShowcaseState {
   /** 当前正在弹窗中编辑的纸雕灯 ID（null 表示新建模式） */
   lampCreatorOpen: boolean
   editingLampId: string | null
+  /** 当前在展览墙上点击 Zoom In 选中的单个窗花作品 ID */
+  selectedExhibitionId: string | null
   /** 门外空间预留提示弹窗 */
   doorModalOpen: boolean
   /** 截图预览图 Data URL */
@@ -62,8 +64,13 @@ interface ShowcaseState {
   saveLamp: (lamp: PaperCutLamp) => void
   removeLamp: (id: string) => void
 
-  // ---- 展览墙 CRUD ----
+  // ---- 展览墙 CRUD 与单幅精修 ----
   addExhibition: (item: ExhibitionArtwork) => void
+  updateExhibition: (
+    id: string,
+    patch: Partial<Pick<ExhibitionArtwork, 'name' | 'frameTone' | 'hasPaperBacking'>>,
+  ) => void
+  selectExhibition: (id: string | null) => void
   removeExhibition: (id: string) => void
 
   // ---- 剪纸动起来 CRUD ----
@@ -91,12 +98,17 @@ export const useShowcaseStore = create<ShowcaseState>((set, get) => ({
 
   lampCreatorOpen: false,
   editingLampId: null,
+  selectedExhibitionId: null,
   doorModalOpen: false,
   screenshotDataUrl: null,
   immersive: false,
   toastMessage: null,
 
-  setActiveZone: (zone) => set({ activeZone: zone }),
+  setActiveZone: (zone) =>
+    set((s) => ({
+      activeZone: zone,
+      selectedExhibitionId: zone === 'gallery' ? s.selectedExhibitionId : null,
+    })),
 
   openLampCreator: (lampId = null) =>
     set({
@@ -157,9 +169,17 @@ export const useShowcaseStore = create<ShowcaseState>((set, get) => ({
       exhibitions: [...s.exhibitions, item],
     })),
 
+  updateExhibition: (id, patch) =>
+    set((s) => ({
+      exhibitions: s.exhibitions.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+    })),
+
+  selectExhibition: (id) => set({ selectedExhibitionId: id }),
+
   removeExhibition: (id) =>
     set((s) => ({
       exhibitions: s.exhibitions.filter((e) => e.id !== id),
+      selectedExhibitionId: s.selectedExhibitionId === id ? null : s.selectedExhibitionId,
     })),
 
   addAnimation: (item) =>

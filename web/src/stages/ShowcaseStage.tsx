@@ -38,6 +38,7 @@ export function ShowcaseStage() {
   const time = useShowcaseStore((s) => s.time)
   const lamps = useShowcaseStore((s) => s.lamps)
   const exhibitions = useShowcaseStore((s) => s.exhibitions)
+  const selectedExhibitionId = useShowcaseStore((s) => s.selectedExhibitionId)
   const animations = useShowcaseStore((s) => s.animations)
   const doorModalOpen = useShowcaseStore((s) => s.doorModalOpen)
   const screenshotDataUrl = useShowcaseStore((s) => s.screenshotDataUrl)
@@ -46,6 +47,7 @@ export function ShowcaseStage() {
 
   const setActiveZone = useShowcaseStore((s) => s.setActiveZone)
   const openLampCreator = useShowcaseStore((s) => s.openLampCreator)
+  const selectExhibition = useShowcaseStore((s) => s.selectExhibition)
   const setDoorModalOpen = useShowcaseStore((s) => s.setDoorModalOpen)
   const setScreenshotDataUrl = useShowcaseStore((s) => s.setScreenshotDataUrl)
   const setTimeMinutes = useShowcaseStore((s) => s.setTimeMinutes)
@@ -61,6 +63,7 @@ export function ShowcaseStage() {
       engine = new StudioSceneEngine(container, {
         onZoneFocus: (zone) => setActiveZone(zone),
         onLampClick: (lampId) => openLampCreator(lampId),
+        onExhibitionClick: (exId) => selectExhibition(exId),
         onDoorClick: () => setDoorModalOpen(true),
         onTimeAutoAdvance: (nextMinutes) => setTimeMinutes(nextMinutes),
         onReady: () => setBootReady(true),
@@ -93,10 +96,14 @@ export function ShowcaseStage() {
     void engineRef.current?.syncLamps(lamps)
   }, [lamps])
 
-  // 同步展览墙静态窗花
+  // 同步展览墙静态窗花与选中高亮
   useEffect(() => {
     void engineRef.current?.syncExhibitions(exhibitions)
   }, [exhibitions])
+
+  useEffect(() => {
+    engineRef.current?.setSelectedExhibition(selectedExhibitionId)
+  }, [selectedExhibitionId])
 
   // 同步「剪纸动起来」GIF 展板
   useEffect(() => {
@@ -201,7 +208,11 @@ export function ShowcaseStage() {
         )}
         {activeZone === 'gallery' && (
           <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-start">
-            <ExhibitionPanel onCloseToOverview={() => handleSelectZone('overview')} />
+            <ExhibitionPanel
+              onCloseToOverview={() => handleSelectZone('overview')}
+              onFocusArtwork={(id) => engineRef.current?.focusExhibitionArtwork(id)}
+              onResetGalleryCamera={() => engineRef.current?.focusZone('gallery')}
+            />
           </div>
         )}
         {activeZone === 'animate' && (

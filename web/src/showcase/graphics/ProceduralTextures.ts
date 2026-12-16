@@ -492,43 +492,44 @@ export function createDaySkyBackdropTexture(): THREE.CanvasTexture {
   return asColorTexture(c, 1, 1)
 }
 
-/** 窗外静谧星空夜幕贴图（随时间平滑淡入） */
+/** 窗外静谧深邃蓝黑星空夜幕贴图（随时间平滑淡入，纯净蓝黑色调不发灰发绿） */
 export function createNightSkyBackdropTexture(): THREE.CanvasTexture {
   const { canvas: c, ctx } = makeOffscreenCanvas(1024, 512)
   const g = ctx.createLinearGradient(0, 0, 0, 512)
-  g.addColorStop(0, '#091224')
-  g.addColorStop(0.55, '#13223e')
-  g.addColorStop(1, '#1d324c')
+  g.addColorStop(0, '#040812')
+  g.addColorStop(0.45, '#091426')
+  g.addColorStop(0.82, '#10203a')
+  g.addColorStop(1, '#162945')
   ctx.fillStyle = g
   ctx.fillRect(0, 0, 1024, 512)
 
-  // 微弱月晕
-  const moonGlow = ctx.createRadialGradient(450, 155, 8, 450, 155, 190)
-  moonGlow.addColorStop(0, 'rgba(235, 244, 255, 0.42)')
-  moonGlow.addColorStop(0.28, 'rgba(154, 186, 232, 0.18)')
-  moonGlow.addColorStop(1, 'rgba(19, 34, 62, 0)')
+  // 柔和清冷的高空月晕（克制通透的靛蓝微光）
+  const moonGlow = ctx.createRadialGradient(470, 148, 4, 470, 148, 210)
+  moonGlow.addColorStop(0, 'rgba(195, 220, 255, 0.24)')
+  moonGlow.addColorStop(0.32, 'rgba(92, 134, 198, 0.13)')
+  moonGlow.addColorStop(1, 'rgba(9, 20, 38, 0)')
   ctx.fillStyle = moonGlow
   ctx.fillRect(0, 0, 1024, 512)
 
-  // 细密繁星
+  // 细碎清澈的夜空星点
   const rand = createSeededRandom(913)
-  for (let i = 0; i < 180; i++) {
+  for (let i = 0; i < 210; i++) {
     const sx = rand() * 1024
-    const sy = rand() * 340
-    const sr = 0.6 + rand() * 1.6
-    ctx.fillStyle = `rgba(230, 240, 255, ${0.25 + rand() * 0.65})`
+    const sy = rand() * 345
+    const sr = 0.45 + Math.pow(rand(), 2.4) * 1.45
+    ctx.fillStyle = `rgba(218, 234, 255, ${0.18 + rand() * 0.62})`
     ctx.beginPath()
     ctx.arc(sx, sy, sr, 0, Math.PI * 2)
     ctx.fill()
   }
 
-  // 远山与剪影竹影
-  ctx.fillStyle = 'rgba(10, 18, 30, 0.55)'
+  // 远山与庭院远树深蓝黑剪影
+  ctx.fillStyle = 'rgba(5, 11, 22, 0.86)'
   ctx.beginPath()
   ctx.moveTo(0, 512)
-  ctx.lineTo(0, 385)
-  ctx.quadraticCurveTo(240, 310, 490, 375)
-  ctx.quadraticCurveTo(780, 290, 1024, 365)
+  ctx.lineTo(0, 380)
+  ctx.quadraticCurveTo(220, 318, 470, 372)
+  ctx.quadraticCurveTo(750, 298, 1024, 362)
   ctx.lineTo(1024, 512)
   ctx.closePath()
   ctx.fill()

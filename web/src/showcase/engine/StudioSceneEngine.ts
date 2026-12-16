@@ -47,6 +47,7 @@ import { evaluateStudioLighting, type LightingSnapshot } from './DayNightControl
 export interface StudioEngineCallbacks {
   onZoneFocus?: (zone: StudioZone) => void
   onLampClick?: (lampId: string) => void
+  onExhibitionClick?: (exhibitionId: string) => void
   onDoorClick?: () => void
   onTimeAutoAdvance?: (nextMinutes: number) => void
   onReady?: () => void
@@ -125,6 +126,8 @@ export class StudioSceneEngine {
   private daySkyMat!: THREE.MeshBasicMaterial
   private nightSkyMat!: THREE.MeshBasicMaterial
   private windowGlassMat!: THREE.MeshBasicMaterial
+  private bambooCulmMat!: THREE.MeshStandardMaterial
+  private bambooLeafMat!: THREE.MeshBasicMaterial
   private sunRayMat!: THREE.MeshBasicMaterial
   private dustMat!: THREE.PointsMaterial
   private dustGeo!: THREE.BufferGeometry
@@ -134,6 +137,9 @@ export class StudioSceneEngine {
   // 动态展品运行时
   private placedLamps: PlacedLampRuntime[] = []
   private animatedTiles: AnimatedTileRuntime[] = []
+  private exhibitionTargets = new Map<string, { center: THREE.Vector3; w: number; h: number }>()
+  private exhibitionHighlights = new Map<string, THREE.LineSegments>()
+  private selectedExhibitionId: string | null = null
   private lampsBuildVersion = 0
   private galleryBuildVersion = 0
 
@@ -264,6 +270,30 @@ export class StudioSceneEngine {
     }
   }
 
+  /** 点击单件窗花展品时，镜头自动 Zoom In 聚焦至该作品正前方 */
+  focusExhibitionArtwork(id: string): void {
+    const info = this.exhibitionTargets.get(id)
+    if (!info) return
+    const zoomDist = Math.max(0.88, Math.min(1.55, Math.max(info.w, info.h) * 2.15))
+    const endTarget = info.center.clone()
+    const endPos = new THREE.Vector3(info.center.x - zoomDist, info.center.y, info.center.z)
+    this.camLerp = {
+      startPos: this.camera.position.clone(),
+      endPos,
+      startTarget: this.controls.target.clone(),
+      endTarget,
+      t: 0,
+    }
+  }
+
+  /** 高亮显示当前选中的展览墙剪纸作品 */
+  setSelectedExhibition(id: string | null): void {
+    this.selectedExhibitionId = id
+    for (const [artId, outline] of this.exhibitionHighlights.entries()) {
+      outline.visible = artId === id
+    }
+  }
+
   /** 同步 24 小时时间系统配置 */
   setTimeState(enabled: boolean, autoCycle: boolean, minutes: number, minutesPerSecond: number): void {
     this.timeEnabled = enabled
@@ -387,7 +417,7 @@ export class StudioSceneEngine {
     })
   }
 
-  /** 同步窗花剪纸展览墙（每件剪纸的框体严格随原图长宽比自适应调整） */
+  /** 同步窗花剪纸展览墙（每件剪纸的框体严格随原图长宽比自适应调整，并支持点击单幅特写修改） */
   async syncExhibitions(items: ExhibitionArtwork[]): Promise<void> {
     const version = ++this.galleryBuildVersion
 
@@ -404,6 +434,8 @@ export class StudioSceneEngine {
     if (this.disposed || version !== this.galleryBuildVersion) return
 
     this.clearObject3D(this.galleryDynamicGroup)
+    this.exhibitionTargets.clear()
+    this.exhibitionHighlights.clear()
 
     const valid = loaded.filter((v): v is { item: ExhibitionArtwork; img: HTMLImageElement } => v !== null)
     const board1Items = valid.filter((_, i) => i % 2 === 0)
@@ -733,18 +765,18 @@ export class StudioSceneEngine {
     nightSky.position.set(WIN_CX, 1.9, -6.15)
     exterior.add(nightSky)
 
-    // 3D 微风摇曳竹林
-    const bambooMat = new THREE.MeshStandardMaterial({
-      color: 0xb7ba84,
+    // 3D 微风摇曳竹林（随昼夜平滑变为深蓝黑夜竹剪影）
+    this.bambooCulmMat = new THREE.MeshStandardMaterial({
+      color: 0xb2b682,
       roughness: 0.85,
-      emissive: 0x5c6238,
-      emissiveIntensity: 0.35,
+      emissive: 0x424a2a,
+      emissiveIntensity: 0.32,
     })
-    const leafMat = new THREE.MeshBasicMaterial({
+    this.bambooLeafMat = new THREE.MeshBasicMaterial({
       map: createBambooLeafTexture(),
-      color: 0xdfe2b8,
+      color: 0xdbe0b4,
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.64,
       side: THREE.DoubleSide,
       depthWrite: false,
     })
@@ -761,14 +793,14 @@ export class StudioSceneEngine {
     for (const [bx, bz, br] of bambooCoords) {
       const stalk = new THREE.Group()
       stalk.position.set(bx, 0, bz)
-      const culm = new THREE.Mesh(new THREE.CylinderGeometry(br * 0.78, br, 4.4, 8), bambooMat)
+      const culm = new THREE.Mesh(new THREE.CylinderGeometry(br * 0.78, br, 4.4, 8), this.bambooCulmMat)
       culm.position.y = 2.2
       stalk.add(culm)
       for (let n = 1; n <= 7; n++) {
         const ny = n * 0.52
         if (ny > 1.0 && ny < 3.3) {
           for (let k = 0; k < 5; k++) {
-            const leaf = new THREE.Mesh(leafGeo, leafMat)
+            const leaf = new THREE.Mesh(leafGeo, this.bambooLeafMat)
             const a = bRand() * Math.PI * 2
             leaf.position.set(Math.cos(a) * 0.14, ny + (bRand() - 0.5) * 0.18, Math.sin(a) * 0.14)
             leaf.rotation.set((bRand() - 0.5) * 0.6, a, (bRand() - 0.5) * 0.9 - 0.3)
@@ -1067,47 +1099,184 @@ export class StudioSceneEngine {
       roughness: 0.54,
     })
 
-    // 左侧实木宣纸收纳架
+    // 左侧实木宣纸与匠人器具收纳架（还原并丰富中式作坊陈设）
     const shelfGroup = new THREE.Group()
-    shelfGroup.position.set(LEFT_X + 0.34, 0, 0.56)
+    shelfGroup.position.set(LEFT_X + 0.34, 0, 0.62)
     this.roomGroup.add(shelfGroup)
 
-    const SW = 0.48
-    const SD = 1.42
-    const SH = 1.12
+    const SW = 0.5
+    const SD = 1.48
+    const SH = 1.18
     for (const sx of [-SW / 2 + 0.03, SW / 2 - 0.03]) {
       for (const sz of [-SD / 2 + 0.03, SD / 2 - 0.03]) {
         this.addBox(shelfGroup, 0.048, SH, 0.048, shelfWoodMat, sx, SH / 2, sz)
       }
     }
-    for (const sy of [0.16, 0.54, 0.92]) {
+    // 两侧加固横档
+    for (const sz of [-SD / 2 + 0.03, SD / 2 - 0.03]) {
+      this.addBox(shelfGroup, SW - 0.04, 0.026, 0.026, this.darkWalnutMat, 0, 0.36, sz)
+      this.addBox(shelfGroup, SW - 0.04, 0.026, 0.026, this.darkWalnutMat, 0, 0.76, sz)
+    }
+    for (const sy of [0.16, 0.56, 0.96]) {
       this.addBox(shelfGroup, SW, 0.032, SD, shelfWoodMat, 0, sy, 0)
     }
 
-    const scrollMat = new THREE.MeshStandardMaterial({ color: 0xe6dac4, roughness: 0.85 })
+    const scrollMat = new THREE.MeshStandardMaterial({ color: 0xe8dcc6, roughness: 0.85 })
     const scrollEndMat = new THREE.MeshStandardMaterial({ color: 0xc2b092, roughness: 0.9 })
-    const addRoll = (parent: THREE.Object3D, x: number, y: number, z: number, len: number, r: number, ry = 1.54) => {
-      const roll = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 14), [scrollMat, scrollEndMat, scrollEndMat])
-      roll.position.set(x, y, z)
-      roll.rotation.set(0, ry, Math.PI / 2)
-      roll.castShadow = true
-      parent.add(roll)
-    }
-    addRoll(shelfGroup, 0.02, 0.975, 0.28, 0.54, 0.038, 1.48)
-    addRoll(shelfGroup, 0.05, 0.975, 0.14, 0.5, 0.034, 1.62)
-    addRoll(shelfGroup, -0.02, 1.032, 0.22, 0.52, 0.035, 1.54)
-
+    const ribbonMat = new THREE.MeshStandardMaterial({ color: 0xb9221c, roughness: 0.62 })
+    const toolWoodMat = new THREE.MeshStandardMaterial({ color: 0xa67746, roughness: 0.62 })
+    const celadonMat = new THREE.MeshStandardMaterial({ color: 0x8ea396, roughness: 0.36, metalness: 0.06 })
     const redPaperMat = new THREE.MeshStandardMaterial({ color: 0xc42520, roughness: 0.82 })
-    this.addBox(shelfGroup, 0.34, 0.065, 0.42, redPaperMat, 0.01, 0.59, 0.34)
-    addRoll(shelfGroup, 0.02, 0.595, -0.2, 0.48, 0.036, 1.52)
-    addRoll(shelfGroup, -0.02, 0.595, -0.32, 0.46, 0.034, 1.6)
+    const goldPaperMat = new THREE.MeshStandardMaterial({ color: 0xd4a456, roughness: 0.65 })
+    const linenMat = new THREE.MeshStandardMaterial({ color: 0xdfd3be, roughness: 0.92 })
 
+    const addRoll = (
+      parent: THREE.Object3D,
+      x: number,
+      y: number,
+      z: number,
+      len: number,
+      r: number,
+      ry = 1.54,
+      withRibbon = false,
+    ) => {
+      const rollGroup = new THREE.Group()
+      rollGroup.position.set(x, y, z)
+      rollGroup.rotation.set(0, ry, Math.PI / 2)
+      const roll = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 14), [scrollMat, scrollEndMat, scrollEndMat])
+      roll.castShadow = true
+      rollGroup.add(roll)
+      if (withRibbon) {
+        const band = new THREE.Mesh(new THREE.CylinderGeometry(r + 0.0025, r + 0.0025, 0.024, 14), ribbonMat)
+        rollGroup.add(band)
+      }
+      parent.add(rollGroup)
+    }
+
+    // ---- 顶层：系红丝带的宣纸卷堆叠 + 雕花木笔筒毛笔刻刀 + 黄铜浆糊罐 + 印泥盒 + 小卷红宣纸 ----
+    addRoll(shelfGroup, 0.02, 1.015, 0.3, 0.56, 0.038, 1.48, true)
+    addRoll(shelfGroup, 0.06, 1.015, 0.16, 0.52, 0.034, 1.62, false)
+    addRoll(shelfGroup, -0.02, 1.072, 0.24, 0.54, 0.035, 1.54, true)
+    addRoll(shelfGroup, 0.01, 1.008, -0.02, 0.44, 0.03, 1.44, false)
+
+    // 木质笔筒与 7 支中式毛笔/刻刀
+    const brushJar = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.048, 0.18, 18), toolWoodMat)
+    brushJar.position.set(-0.04, 1.07, -0.44)
+    brushJar.castShadow = true
+    shelfGroup.add(brushJar)
+    const jarRim = new THREE.Mesh(new THREE.TorusGeometry(0.054, 0.005, 8, 20), this.darkWalnutMat)
+    jarRim.rotation.x = Math.PI / 2
+    jarRim.position.set(-0.04, 1.158, -0.44)
+    shelfGroup.add(jarRim)
+    for (let i = 0; i < 7; i++) {
+      const b = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.0055, 0.0045, 0.34 + (i % 3) * 0.04, 8),
+        i % 2 ? toolWoodMat : this.darkWalnutMat,
+      )
+      const a = (i / 7) * Math.PI * 2
+      b.position.set(-0.04 + Math.cos(a) * 0.024, 1.24, -0.44 + Math.sin(a) * 0.024)
+      b.rotation.set(Math.sin(a) * 0.14, 0, -Math.cos(a) * 0.14)
+      shelfGroup.add(b)
+    }
+
+    // 黄铜浆糊小罐 + 朱砂印泥盒 + 闲章
+    const brassPot = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.05, 0.06, 18), this.brassMat)
+    brassPot.position.set(0.09, 1.005, -0.24)
+    brassPot.castShadow = true
+    shelfGroup.add(brassPot)
+    const inkBox = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.026, 20), ribbonMat)
+    inkBox.position.set(-0.08, 0.99, -0.22)
+    shelfGroup.add(inkBox)
+    this.addBox(shelfGroup, 0.026, 0.068, 0.026, celadonMat, 0.1, 1.01, -0.36)
+
+    // ---- 中层：多层错落红宣纸叠 + 金箔纸页 + 系绳画卷 + 青瓷小瓶插竹枝 ----
+    for (let s = 0; s < 5; s++) {
+      const sheet = this.addBox(
+        shelfGroup,
+        0.36,
+        0.011,
+        0.44,
+        s === 4 ? goldPaperMat : redPaperMat,
+        0.01 + (s % 2) * 0.008,
+        0.583 + s * 0.012,
+        0.36 + (s % 3 - 1) * 0.006,
+      )
+      sheet.rotation.y = (s - 2) * 0.028
+    }
+    addRoll(shelfGroup, 0.02, 0.615, -0.16, 0.5, 0.036, 1.52, true)
+    addRoll(shelfGroup, -0.02, 0.615, -0.29, 0.48, 0.034, 1.6, false)
+    addRoll(shelfGroup, 0.04, 0.672, -0.22, 0.46, 0.032, 1.56, false)
+
+    // 青瓷梅瓶 + 纤细装饰干枝
+    const vase = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.046, 0.19, 18), celadonMat)
+    vase.position.set(0.08, 0.67, -0.52)
+    vase.castShadow = true
+    shelfGroup.add(vase)
+    for (const [rx, rz] of [
+      [0.18, 0.14],
+      [-0.14, -0.18],
+    ]) {
+      const twig = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.004, 0.22, 6), this.darkWalnutMat)
+      twig.position.set(0.08, 0.82, -0.52)
+      twig.rotation.set(rx, 0, rz)
+      shelfGroup.add(twig)
+    }
+
+    // ---- 底层：两只带镂空框沿的藤编收纳筐（内放折叠棉麻布与纸筒，层次立体） ----
     const wickerMat = new THREE.MeshStandardMaterial({ map: createWickerTexture(), roughness: 0.9 })
-    this.addBox(shelfGroup, 0.38, 0.24, 0.5, wickerMat, 0.02, 0.3, 0.32)
-    this.addBox(shelfGroup, 0.38, 0.24, 0.5, wickerMat, 0.02, 0.3, -0.3)
+    const addOpenBasket = (bz: number, seedShift: number) => {
+      const bg = new THREE.Group()
+      bg.position.set(0.02, 0.18, bz)
+      const bw = 0.4
+      const bh = 0.24
+      const bd = 0.54
+      const wt = 0.024
+      // 筐底 + 四周筐壁（真实中空）
+      this.addBox(bg, bw, 0.02, bd, wickerMat, 0, 0.01, 0)
+      this.addBox(bg, bw, bh, wt, wickerMat, 0, bh / 2, bd / 2 - wt / 2)
+      this.addBox(bg, bw, bh, wt, wickerMat, 0, bh / 2, -bd / 2 + wt / 2)
+      this.addBox(bg, wt, bh, bd - wt * 2, wickerMat, bw / 2 - wt / 2, bh / 2, 0)
+      this.addBox(bg, wt, bh, bd - wt * 2, wickerMat, -bw / 2 + wt / 2, bh / 2, 0)
+      // 内部收纳的亚麻布料与短宣纸卷
+      this.addBox(bg, bw - 0.08, 0.11, bd - 0.14, linenMat, -0.01, 0.08, seedShift * 0.02)
+      addRoll(bg, 0.06, 0.16, -0.05, 0.34, 0.032, 1.48, seedShift > 0)
+      addRoll(bg, -0.04, 0.15, 0.08, 0.32, 0.028, 1.62, false)
+      shelfGroup.add(bg)
+    }
+    addOpenBasket(0.35, 1)
+    addOpenBasket(-0.34, -1)
 
-    // 左墙「剪纸动起来」专属中式素绫动态展板（清晰独立区域，支持点击进入特写）
-    this.animateBoardGroup.position.set(LEFT_X + 0.03, 1.68, -1.18)
+    // ---- 架侧落地高藤编画筒筐（紧邻木架后侧，直立插满长短不一的宣纸大卷，复刻参考图左侧视觉重心） ----
+    const basketGroup = new THREE.Group()
+    basketGroup.position.set(LEFT_X + 0.38, 0, -0.36)
+    this.roomGroup.add(basketGroup)
+    const floorBasket = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.16, 0.46, 20, 1, true), wickerMat)
+    floorBasket.position.y = 0.23
+    floorBasket.castShadow = true
+    floorBasket.receiveShadow = true
+    basketGroup.add(floorBasket)
+    const basketRim = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.014, 10, 22), wickerMat)
+    basketRim.rotation.x = Math.PI / 2
+    basketRim.position.y = 0.46
+    basketGroup.add(basketRim)
+    const standRolls: [number, number, number, number, number, number, number][] = [
+      [-0.06, 0.52, -0.04, 0.9, 0.042, 0.08, -0.06],
+      [0.05, 0.56, -0.05, 0.96, 0.038, -0.07, 0.09],
+      [0.01, 0.49, 0.06, 0.84, 0.044, 0.04, 0.05],
+      [-0.08, 0.44, 0.05, 0.74, 0.036, 0.11, 0.04],
+      [0.08, 0.46, 0.04, 0.78, 0.035, -0.09, -0.05],
+      [-0.02, 0.42, -0.07, 0.7, 0.032, -0.06, -0.08],
+    ]
+    for (const [rx, ry, rz, len, rad, rotX, rotZ] of standRolls) {
+      const r = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad, len, 14), [scrollMat, scrollEndMat, scrollEndMat])
+      r.position.set(rx, ry, rz)
+      r.rotation.set(rotX, 0, rotZ)
+      r.castShadow = true
+      basketGroup.add(r)
+    }
+
+    // 左墙「剪纸动起来」专属中式素绫动态展板（位于画筒筐后上方，清晰独立区域，支持点击进入特写）
+    this.animateBoardGroup.position.set(LEFT_X + 0.03, 1.72, -1.26)
     this.animateBoardGroup.rotation.y = Math.PI / 2
     this.animateBoardGroup.userData.hotspot = 'animate'
     this.roomGroup.add(this.animateBoardGroup)
@@ -1254,7 +1423,12 @@ export class StudioSceneEngine {
         tex.anisotropy = 8
         tex.needsUpdate = true
 
-        // 随剪纸比例自适应的精致细框
+        // 随剪纸比例自适应的精致细框（挂入独立子组，绑定 exhibitionId 以支持点击特写修改）
+        const artGroup = new THREE.Group()
+        artGroup.position.set(cx, cy, 0)
+        artGroup.userData.hotspot = 'gallery'
+        artGroup.userData.exhibitionId = item.id
+
         const frameMat =
           item.frameTone === 'ebony'
             ? this.ebonyMat
@@ -1263,19 +1437,19 @@ export class StudioSceneEngine {
               : this.darkWalnutMat
         const ft = 0.018
         const fz = 0.02
-        this.addBox(container, w + ft * 2, ft, 0.018, frameMat, cx, cy + h / 2 + ft / 2, fz, false, true)
-        this.addBox(container, w + ft * 2, ft, 0.018, frameMat, cx, cy - h / 2 - ft / 2, fz, false, true)
-        this.addBox(container, ft, h, 0.018, frameMat, cx - w / 2 - ft / 2, cy, fz, false, true)
-        this.addBox(container, ft, h, 0.018, frameMat, cx + w / 2 + ft / 2, cy, fz, false, true)
+        this.addBox(artGroup, w + ft * 2, ft, 0.018, frameMat, 0, h / 2 + ft / 2, fz, false, true)
+        this.addBox(artGroup, w + ft * 2, ft, 0.018, frameMat, 0, -h / 2 - ft / 2, fz, false, true)
+        this.addBox(artGroup, ft, h, 0.018, frameMat, -w / 2 - ft / 2, 0, fz, false, true)
+        this.addBox(artGroup, ft, h, 0.018, frameMat, w / 2 + ft / 2, 0, fz, false, true)
 
-        // 若启用宣纸衬底，背后垫一块微米白纸卡
+        // 若启用宣纸衬底，背后垫一块温润米白宣纸卡
         if (item.hasPaperBacking) {
           const backing = new THREE.Mesh(
             new THREE.PlaneGeometry(w, h),
-            new THREE.MeshStandardMaterial({ color: 0xf2e8d8, roughness: 0.9 }),
+            new THREE.MeshStandardMaterial({ color: 0xf3ead8, roughness: 0.9 }),
           )
-          backing.position.set(cx, cy, fz - 0.002)
-          container.add(backing)
+          backing.position.set(0, 0, fz - 0.002)
+          artGroup.add(backing)
         }
 
         const artMesh = new THREE.Mesh(
@@ -1288,15 +1462,35 @@ export class StudioSceneEngine {
             side: THREE.DoubleSide,
           }),
         )
-        artMesh.position.set(cx, cy, fz + 0.002)
+        artMesh.position.set(0, 0, fz + 0.002)
         artMesh.receiveShadow = true
-        artMesh.userData.hotspot = 'gallery'
-        container.add(artMesh)
+        artGroup.add(artMesh)
 
         // 顶部细铜挂钉
         const pin = new THREE.Mesh(new THREE.SphereGeometry(0.008, 10, 10), this.brassMat)
-        pin.position.set(cx, cy + h / 2 + ft * 0.5, fz + 0.012)
-        container.add(pin)
+        pin.position.set(0, h / 2 + ft * 0.5, fz + 0.012)
+        artGroup.add(pin)
+
+        // 选中高亮鎏金虚框（仅在点击单幅特写时显示）
+        const hlGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(w + ft * 2.9, h + ft * 2.9, 0.026))
+        const hlLine = new THREE.LineSegments(
+          hlGeo,
+          new THREE.LineBasicMaterial({ color: 0xffd27a }),
+        )
+        hlLine.position.set(0, 0, fz + 0.004)
+        hlLine.visible = item.id === this.selectedExhibitionId
+        artGroup.add(hlLine)
+        this.exhibitionHighlights.set(item.id, hlLine)
+
+        container.add(artGroup)
+
+        // 记录该展品在世界坐标系中的中心，供点击 Zoom In 精准对焦
+        // container 位于 (RIGHT_X - 0.03, 1.66, zCenter) 且 rotation.y = -PI/2 => 局部 +X 映射至世界 +Z
+        this.exhibitionTargets.set(item.id, {
+          center: new THREE.Vector3(RIGHT_X - 0.05, 1.66 + cy, zCenter + cx),
+          w: w + ft * 2,
+          h: h + ft * 2,
+        })
       }
     }
 
@@ -1393,6 +1587,10 @@ export class StudioSceneEngine {
     this.daySkyMat.opacity = s.daySkyOpacity
     this.nightSkyMat.opacity = s.nightSkyOpacity
     this.windowGlassMat.color.copy(s.windowGlassTint)
+    this.windowGlassMat.opacity = s.windowGlassOpacity
+    this.bambooCulmMat.color.copy(s.bambooCulmColor)
+    this.bambooCulmMat.emissiveIntensity = s.bambooEmissiveIntensity
+    this.bambooLeafMat.color.copy(s.bambooLeafColor)
     this.sunRayMat.opacity = s.sunRayOpacity
     this.dustMat.opacity = s.dustOpacity
 
@@ -1437,10 +1635,14 @@ export class StudioSceneEngine {
 
     let obj: THREE.Object3D | null = hits[0].object
     let foundLampId: string | null = null
+    let foundExhibitionId: string | null = null
     let foundHotspot: StudioZone | null = null
     while (obj) {
       if (!foundLampId && typeof obj.userData.lampId === 'string') {
         foundLampId = obj.userData.lampId
+      }
+      if (!foundExhibitionId && typeof obj.userData.exhibitionId === 'string') {
+        foundExhibitionId = obj.userData.exhibitionId
       }
       if (!foundHotspot && typeof obj.userData.hotspot === 'string') {
         foundHotspot = obj.userData.hotspot as StudioZone
@@ -1452,6 +1654,14 @@ export class StudioSceneEngine {
       this.focusZone('workbench')
       this.callbacks.onZoneFocus?.('workbench')
       this.callbacks.onLampClick?.(foundLampId)
+      return
+    }
+
+    if (foundExhibitionId) {
+      this.setSelectedExhibition(foundExhibitionId)
+      this.focusExhibitionArtwork(foundExhibitionId)
+      this.callbacks.onZoneFocus?.('gallery')
+      this.callbacks.onExhibitionClick?.(foundExhibitionId)
       return
     }
 
