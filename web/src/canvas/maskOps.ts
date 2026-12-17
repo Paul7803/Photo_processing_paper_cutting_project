@@ -487,7 +487,88 @@ export function unfoldFromSector(
 }
 
 /**
- * 绕画布中心旋转（逆向仿射变换 + 最近邻二值重采样）。
+ * 对二值掩码在连续坐标 (sx, sy) 处做三次 B 样条（Cubic B-Spline）平滑插值，返回值 ∈ [0, 1]。
+ * 核权重严格非负且 C² 连续，不会在二值像素阶梯上产生负瓣振铃锯齿，同时保持纸/镂空在 0.5 阈值处的对称性。
+ */
+function sampleMaskBSpline(
+  src: Uint8Array,
+  width: number,
+  height: number,
+  sx: number,
+  sy: number,
+): number {
+  const x0 = Math.floor(sx)
+  const y0 = Math.floor(sy)
+  const fx = sx - x0
+  const fy = sy - y0
+
+  const ux = 1 - fx
+  const fx2 = fx * fx
+  const fx3 = fx2 * fx
+  const wx0 = (ux * ux * ux) / 6
+  const wx1 = (3 * fx3 - 6 * fx2 + 4) / 6
+  const wx2 = (-3 * fx3 + 3 * fx2 + 3 * fx + 1) / 6
+  const wx3 = fx3 / 6
+
+  const uy = 1 - fy
+  const fy2 = fy * fy
+  const fy3 = fy2 * fy
+  const wy0 = (uy * uy * uy) / 6
+  const wy1 = (3 * fy3 - 6 * fy2 + 4) / 6
+  const wy2 = (-3 * fy3 + 3 * fy2 + 3 * fy + 1) / 6
+  const wy3 = fy3 / 6
+
+  if (x0 >= 1 && x0 <= width - 3 && y0 >= 1 && y0 <= height - 3) {
+    const r0 = (y0 - 1) * width + (x0 - 1)
+    const r1 = r0 + width
+    const r2 = r1 + width
+    const r3 = r2 + width
+
+    const v0 =
+      (src[r0] > 127 ? wx0 : 0) +
+      (src[r0 + 1] > 127 ? wx1 : 0) +
+      (src[r0 + 2] > 127 ? wx2 : 0) +
+      (src[r0 + 3] > 127 ? wx3 : 0)
+    const v1 =
+      (src[r1] > 127 ? wx0 : 0) +
+      (src[r1 + 1] > 127 ? wx1 : 0) +
+      (src[r1 + 2] > 127 ? wx2 : 0) +
+      (src[r1 + 3] > 127 ? wx3 : 0)
+    const v2 =
+      (src[r2] > 127 ? wx0 : 0) +
+      (src[r2 + 1] > 127 ? wx1 : 0) +
+      (src[r2 + 2] > 127 ? wx2 : 0) +
+      (src[r2 + 3] > 127 ? wx3 : 0)
+    const v3 =
+      (src[r3] > 127 ? wx0 : 0) +
+      (src[r3 + 1] > 127 ? wx1 : 0) +
+      (src[r3 + 2] > 127 ? wx2 : 0) +
+      (src[r3 + 3] > 127 ? wx3 : 0)
+
+    return v0 * wy0 + v1 * wy1 + v2 * wy2 + v3 * wy3
+  }
+
+  const wx = [wx0, wx1, wx2, wx3]
+  const wy = [wy0, wy1, wy2, wy3]
+  let sum = 0
+  for (let j = 0; j < 4; j++) {
+    const iy = y0 - 1 + j
+    if (iy < 0 || iy >= height) continue
+    const row = iy * width
+    let rowSum = 0
+    for (let i = 0; i < 4; i++) {
+      const ix = x0 - 1 + i
+      if (ix >= 0 && ix < width && src[row + ix] > 127) {
+        rowSum += wx[i]
+      }
+    }
+    sum += rowSum * wy[j]
+  }
+  return sum
+}
+
+/**
+ * 绕画布中心旋转（逆向仿射变换 + 90° 倍数无损直转 + 三次 B 样条平滑二值重采样）。
  * angleDeg 为顺时针旋转角度（度）。
  */
 export function rotateMask(
@@ -496,28 +577,133 @@ export function rotateMask(
   height: number,
   angleDeg: number,
 ): void {
-  const rad = (angleDeg * Math.PI) / 180
-  if (Math.abs(rad) < 1e-6) return
+  const norm = ((angleDeg % 360) + 360) % 360
+  if (norm < 1e-6 || 360 - norm < 1e-6) return
 
+  const cx = (width - 1) / 2
+  const cy = (height - 1) / 2
+  const src = new Uint8Array(mask)
+
+  // 180° 无损像素置换（任意宽高均精确对齐）
+  if (Math.abs(norm - 180) < 1e-6) {
+    for (let y = 0; y < height; y++) {
+      const dstRow = y * width
+      const srcRow = (height - 1 - y) * width
+      for (let x = 0; x < width; x++) {
+        mask[dstRow + x] = src[srcRow + (width - 1 - x)] > 127 ? PAPER : HOLE
+      }
+    }
+    return
+  }
+
+  // 90° / 270° 在同奇偶宽高下为精确无损置换
+  if ((Math.abs(norm - 90) < 1e-6 || Math.abs(norm - 270) < 1e-6) && (width - height) % 2 === 0) {
+    const cw90 = Math.abs(norm - 90) < 1e-6
+    for (let y = 0; y < height; y++) {
+      const dy = y - cy
+      const dstRow = y * width
+      for (let x = 0; x < width; x++) {
+        const dx = x - cx
+        const sx = Math.round(cw90 ? cx + dy : cx - dy)
+        const sy = Math.round(cw90 ? cy - dx : cy + dx)
+        if (sx >= 0 && sx < width && sy >= 0 && sy < height) {
+          mask[dstRow + x] = src[sy * width + sx] > 127 ? PAPER : HOLE
+        } else {
+          mask[dstRow + x] = HOLE
+        }
+      }
+    }
+    return
+  }
+
+  const rad = (norm * Math.PI) / 180
   const cosA = Math.cos(-rad)
   const sinA = Math.sin(-rad)
-  const cx = width / 2
-  const cy = height / 2
-  const src = new Uint8Array(mask)
 
   for (let y = 0; y < height; y++) {
     const dy = y - cy
     const row = y * width
     for (let x = 0; x < width; x++) {
       const dx = x - cx
-      const sx = Math.round(cx + dx * cosA - dy * sinA)
-      const sy = Math.round(cy + dx * sinA + dy * cosA)
-      if (sx >= 0 && sx < width && sy >= 0 && sy < height) {
-        mask[row + x] = src[sy * width + sx] > 127 ? PAPER : HOLE
-      } else {
+      const sx = cx + dx * cosA - dy * sinA
+      const sy = cy + dx * sinA + dy * cosA
+      if (sx < -1 || sx > width || sy < -1 || sy > height) {
         mask[row + x] = HOLE
+      } else {
+        mask[row + x] = sampleMaskBSpline(src, width, height, sx, sy) >= 0.5 ? PAPER : HOLE
       }
     }
+  }
+}
+
+export interface RotationOrigin {
+  baseMask: Uint8Array
+  width: number
+  height: number
+  totalAngle: number
+}
+
+/** 归一化角度到 (-180, 180]，避免浮点漂移并便于 360° 无损还原。 */
+export function normalizeAngleDeg(angleDeg: number): number {
+  let a = ((angleDeg % 360) + 360) % 360
+  if (a > 180) a -= 360
+  return Math.abs(a) < 1e-6 ? 0 : Math.round(a * 1000) / 1000
+}
+
+/**
+ * 连续旋转无损基准缓存：
+ * 以当前掩码快照键索引其未旋转原图与累计角度，使连续多次旋转（含撤销/重做后继续旋转）
+ * 始终只基于原图按总角度重采样一次，彻底避免多次重采样导致的边缘锯齿与边角裁剪累积。
+ */
+export class RotationOriginTracker {
+  private readonly cache = new Map<string, RotationOrigin>()
+  private readonly maxEntries: number
+
+  constructor(maxEntries = 40) {
+    this.maxEntries = maxEntries
+  }
+
+  applyIncremental(
+    mask: Uint8Array,
+    width: number,
+    height: number,
+    deltaAngleDeg: number,
+    currentKey: string | null,
+  ): RotationOrigin {
+    const existing = currentKey ? this.cache.get(currentKey) : undefined
+    let baseMask: Uint8Array
+    let totalAngle: number
+
+    if (existing && existing.width === width && existing.height === height) {
+      baseMask = existing.baseMask
+      totalAngle = normalizeAngleDeg(existing.totalAngle + deltaAngleDeg)
+      mask.set(baseMask)
+    } else {
+      baseMask = new Uint8Array(mask)
+      totalAngle = normalizeAngleDeg(deltaAngleDeg)
+    }
+
+    if (totalAngle !== 0) {
+      rotateMask(mask, width, height, totalAngle)
+    }
+    return { baseMask, width, height, totalAngle }
+  }
+
+  record(nextKey: string, origin: RotationOrigin): void {
+    if (!nextKey || origin.totalAngle === 0) return
+    if (this.cache.has(nextKey)) {
+      this.cache.delete(nextKey)
+    }
+    this.cache.set(nextKey, origin)
+    while (this.cache.size > this.maxEntries) {
+      const oldestKey = this.cache.keys().next().value
+      if (oldestKey === undefined) break
+      this.cache.delete(oldestKey)
+    }
+  }
+
+  clear(): void {
+    this.cache.clear()
   }
 }
 

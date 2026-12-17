@@ -13,7 +13,7 @@ import {
   foldToSector,
   normalizeFoldN,
   punchHole,
-  rotateMask,
+  RotationOriginTracker,
   stampPattern,
   translateMask,
   unfoldFromSector,
@@ -38,13 +38,19 @@ export interface ToolContext {
   mask: Uint8Array
   width: number
   height: number
+  /** 当前掩码快照键（即 data URL），用于连续旋转的无损原图追踪。 */
+  snapshotKey: string | null
   /** 指针在掩码坐标系中的位置（可能超出边界）。 */
   point: { x: number; y: number } | null
   params: Record<string, unknown>
   /** 记录一条操作日志。 */
   log: (label: string, params?: Record<string, unknown>) => void
-  /** 把当前缓冲写回项目（会进入撤销栈）。 */
-  commit: () => void
+  /** 把当前缓冲写回项目（会进入撤销栈），并返回新快照的 data URL。 */
+  commit: () => string
+  /** 设置实时平移预览偏移（仅影响画布显示，不修改掩码且不进撤销栈）。 */
+  setTranslatePreview: (dx: number, dy: number) => void
+  /** 清除实时平移预览偏移。 */
+  clearTranslatePreview: () => void
   redraw: () => void
 }
 
@@ -63,6 +69,7 @@ export interface Tool {
   onPointerDown?: (ctx: ToolContext) => void
   onPointerMove?: (ctx: ToolContext) => void
   onPointerUp?: (ctx: ToolContext) => void
+  onPointerCancel?: (ctx: ToolContext) => void
   /** 一次性动作（旋转/平移/展开等），由参数面板的"应用"按钮触发。 */
   onApply?: (ctx: ToolContext) => void
   /** 可选：在掩码坐标系上绘制实时交互预览（折痕参考线、裁剪路径、连接桥预览等）。 */
@@ -93,6 +100,10 @@ const FOLD_OPTIONS = [
 let lastBrushPoint: MaskPoint | null = null
 let scissorsPath: MaskPoint[] = []
 let bridgeDrag: { start: MaskPoint; end: MaskPoint } | null = null
+let translateDrag: { start: MaskPoint; dx: number; dy: number } | null = null
+
+// 连续旋转的无损原图基准缓存（跨操作/撤销保留，避免重复重采样导致边缘锯齿）
+const rotationOriginTracker = new RotationOriginTracker(40)
 
 function numParam(params: Record<string, unknown>, key: string, fallback: number): number {
   const v = Number(params[key])
@@ -468,34 +479,55 @@ export const TOOLS: Tool[] = [
     id: 'transform.rotate',
     label: '旋转',
     group: 'transform',
-    hint: '绕画布中心旋转',
+    hint: '绕画布中心平滑旋转（连续旋转基于原图无损累积）',
     stubbed: false,
     params: [{ key: 'angle', label: '角度(°)', type: 'number', min: -180, max: 180, step: 1, defaultValue: 15 }],
     onApply: (ctx) => {
       const angle = numParam(ctx.params, 'angle', 15)
       if (angle === 0) return
-      rotateMask(ctx.mask, ctx.width, ctx.height, angle)
-      ctx.commit()
-      ctx.log(`旋转 ${angle}°`, { angle })
+      const origin = rotationOriginTracker.applyIncremental(
+        ctx.mask,
+        ctx.width,
+        ctx.height,
+        angle,
+        ctx.snapshotKey,
+      )
+      const nextKey = ctx.commit()
+      rotationOriginTracker.record(nextKey, origin)
+      ctx.log(`旋转 ${angle}°`, { angle, totalAngle: origin.totalAngle })
     },
   },
   {
     id: 'transform.translate',
     label: '平移',
     group: 'transform',
-    hint: '整体平移画布内容',
+    hint: '拖动下方圆形摇杆或直接在画布上拖动实时预览，松手后生效',
     stubbed: false,
-    params: [
-      { key: 'dx', label: 'dx(px)', type: 'number', min: -512, max: 512, step: 1, defaultValue: 0 },
-      { key: 'dy', label: 'dy(px)', type: 'number', min: -512, max: 512, step: 1, defaultValue: 0 },
-    ],
-    onApply: (ctx) => {
-      const dx = numParam(ctx.params, 'dx', 0)
-      const dy = numParam(ctx.params, 'dy', 0)
+    onPointerDown: (ctx) => {
+      if (!ctx.point) return
+      translateDrag = { start: { ...ctx.point }, dx: 0, dy: 0 }
+      ctx.setTranslatePreview(0, 0)
+    },
+    onPointerMove: (ctx) => {
+      if (!ctx.point || !translateDrag) return
+      translateDrag.dx = Math.round(ctx.point.x - translateDrag.start.x)
+      translateDrag.dy = Math.round(ctx.point.y - translateDrag.start.y)
+      ctx.setTranslatePreview(translateDrag.dx, translateDrag.dy)
+    },
+    onPointerUp: (ctx) => {
+      if (!translateDrag) return
+      const dx = ctx.point ? Math.round(ctx.point.x - translateDrag.start.x) : translateDrag.dx
+      const dy = ctx.point ? Math.round(ctx.point.y - translateDrag.start.y) : translateDrag.dy
+      translateDrag = null
+      ctx.clearTranslatePreview()
       if (dx === 0 && dy === 0) return
       translateMask(ctx.mask, ctx.width, ctx.height, dx, dy)
       ctx.commit()
       ctx.log(`平移 (${dx}, ${dy})`, { dx, dy })
+    },
+    onPointerCancel: (ctx) => {
+      translateDrag = null
+      ctx.clearTranslatePreview()
     },
   },
   {

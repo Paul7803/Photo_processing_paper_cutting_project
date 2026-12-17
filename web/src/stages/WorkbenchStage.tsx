@@ -6,6 +6,7 @@ import { TOOL_GROUPS, TOOLS, defaultParamsOf, getTool, type ToolParam } from '..
 import { Panel } from '../components/Panel'
 import { Slider } from '../components/Slider'
 import { StubBadge } from '../components/StubBadge'
+import { TranslateJoystick } from '../components/TranslateJoystick'
 import { useProject } from '../store/useProject'
 
 function ParamField({
@@ -59,6 +60,7 @@ export function WorkbenchStage() {
   const toolParams = paramsByTool[toolId] ?? (tool ? defaultParamsOf(tool) : {})
 
   const selectTool = (id: string) => {
+    canvasRef.current?.cancelTranslate()
     setToolId(id)
     const t = getTool(id)
     if (t && !paramsByTool[id]) {
@@ -197,6 +199,14 @@ export function WorkbenchStage() {
           {tool ? (
             <div className="flex flex-col gap-3">
               <p className="text-xs text-[#a3968a]">{tool.hint}</p>
+              {tool.id === 'transform.translate' && (
+                <TranslateJoystick
+                  disabled={!active}
+                  onPreview={(dx, dy) => canvasRef.current?.previewTranslate(dx, dy)}
+                  onCommit={(dx, dy) => canvasRef.current?.commitTranslate(dx, dy)}
+                  onCancel={() => canvasRef.current?.cancelTranslate()}
+                />
+              )}
               {tool.params?.map((p) => (
                 <ParamField
                   key={p.key}
