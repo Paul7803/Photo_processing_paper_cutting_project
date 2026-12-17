@@ -39,7 +39,7 @@ def test_health_lists_all_stages() -> None:
     assert r.status_code == 200
     body = r.json()
     assert body["total"] == 10
-    assert body["implemented"] == 0  # 骨架阶段：全部未实现
+    assert body["implemented"] >= 1
 
 
 def test_photo_transform_returns_mask() -> None:
@@ -115,6 +115,7 @@ def test_headless_pipeline_runs_end_to_end() -> None:
         "export.svg",
         "export.png",
     ]
-    assert result["allStubbed"] is True
+    assert result["allStubbed"] is False
+    assert result["steps"][3]["stubbed"] is False
     assert len(result["layers"]) == 3
     assert len(result["frames"]) == 4

@@ -174,7 +174,7 @@ export function TransformStage() {
           </div>
         </Panel>
 
-        <Panel title="分层（3D 灯箱用）">
+        <Panel title="分层（3D 灯箱用）· Beta 实验版">
           <div className="flex flex-col gap-3">
             <Slider label="层数" value={nLayers} min={2} max={8} step={1} onChange={setNLayers} />
             <button

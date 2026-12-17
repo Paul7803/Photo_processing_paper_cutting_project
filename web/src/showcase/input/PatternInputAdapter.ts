@@ -200,7 +200,7 @@ function normalizeImageElement(
     const brightIsPaper = cornerAvg < 96
 
     for (let i = 0; i < total; i++) {
-      const isPaper = brightIsPaper ? lum[i] >= threshold : lum[i] <= threshold
+      const isPaper = brightIsPaper ? lum[i] > threshold : lum[i] <= threshold
       const v = isPaper ? 255 : 0
       maskData.data[i * 4] = v
       maskData.data[i * 4 + 1] = v

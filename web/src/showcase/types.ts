@@ -15,6 +15,8 @@ export type PatternInputFormat = 'binary' | 'raster' | 'svg' | 'gif' | 'project'
 
 /** 经过输入适配器归一化后的剪纸图像资产 */
 export interface NormalizedPattern {
+  inputType?: 'image' | 'paired' | 'papercut'
+  referenceUrl?: string
   id: string
   name: string
   sourceFormat: PatternInputFormat
@@ -33,7 +35,7 @@ export interface NormalizedPattern {
 }
 
 /** 纸雕灯分层模式 */
-export type LampLayerMode = 'single' | 'depth' | 'adaptive'
+export type LampLayerMode = 'auto' | 'single' | 'depth' | 'adaptive'
 
 /** 纸雕灯相框材质配色（曜石黑 / 胡桃棕 / 素雅白） */
 export type LampFrameColor = 'obsidian' | 'walnut' | 'ivory'
@@ -48,10 +50,10 @@ export type PointLightKind = 'none' | 'sun' | 'moon'
 export type LampLightMode = 'backplate' | 'interlayer'
 
 /** 可选背景装饰层 */
-export type LampBackgroundEffect = 'none' | 'stars' | 'fireworks'
+export type LampBackgroundEffect = 'none' | 'stars' | 'fireworks' | 'peaks' | 'river' | 'oldTown' | 'moonLake'
 
 /** 可选前景帧景装饰层（树状/叶状花纹，仅作边缘点缀） */
-export type LampForegroundEffect = 'none' | 'pine' | 'bamboo' | 'canopy'
+export type LampForegroundEffect = 'none' | 'pine' | 'bamboo' | 'canopy' | 'forest' | 'grove' | 'walkers' | 'willows'
 
 /** 单个纸雕剪纸层（depthIndex = 0 为最远背景层，递增至最近前景层） */
 export interface LampPaperLayer {
@@ -122,9 +124,14 @@ export interface PaperCutLamp {
   height: number
   aspectRatio: number
   sourceDataUrl: string
+  splitSource?: NormalizedPattern
+  splitPreset?: 'balanced' | 'composition' | 'silhouette'
+  customDepthUrl?: string
   layerMode: LampLayerMode
   frameColor: LampFrameColor
   lighting: LampLightingConfig
+  subjectScale?: number
+  subjectOffset?: number
   background: LampBackgroundEffect
   foreground: LampForegroundEffect
   layers: LampPaperLayer[]

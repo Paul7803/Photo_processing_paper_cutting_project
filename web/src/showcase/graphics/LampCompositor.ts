@@ -1,3 +1,4 @@
+import { stageLamp, scenicForeground } from './LampScenery'
 /**
  * 纸雕灯物理光影合成器（LampCompositor · 精装升级版）。
  *
@@ -268,12 +269,12 @@ export function renderBackgroundDecorationCanvas(
   ctx.clearRect(0, 0, width, height)
   const rand = createSeededRandom(effect === 'stars' ? 1207 : 3199)
 
-  if (effect === 'stars') {
-    const count = Math.round((width * height) / 2600)
+  if (effect === 'stars' || effect === 'moonLake') {
+    const count = effect === 'moonLake' ? 570 : Math.round((width * height) / 2600)
     for (let i = 0; i < count; i++) {
       const x = rand() * width
-      const y = rand() * height * 0.68
-      const r = 0.45 + Math.pow(rand(), 2.5) * 1.55
+      const y = rand() * height * (effect === 'moonLake' ? .5 : .68)
+      const r = (0.45 + Math.pow(rand(), 2.5) * 1.55) * (effect === 'moonLake' ? Math.min(width, height)/625 : 1)
       const alpha = 0.22 + rand() * 0.68
       ctx.fillStyle = `rgba(255, 250, 236, ${alpha})`
       ctx.beginPath()
@@ -368,6 +369,9 @@ export function renderForegroundMaskCanvas(
   height: number,
 ): HTMLCanvasElement | null {
   if (effect === 'none') return null
+  if (effect === 'forest' || effect === 'grove' || effect === 'walkers' || effect === 'willows') {
+    return scenicForeground(effect, width, height)
+  }
   const { canvas, ctx } = makeOffscreenCanvas(width, height)
   ctx.fillStyle = '#000000'
   ctx.fillRect(0, 0, width, height)
@@ -751,6 +755,8 @@ export async function renderPaperLayerCanvas(
   const tR = Math.pow(transmittance, 0.88)
   const tG = Math.pow(transmittance, 0.99)
   const tB = Math.pow(transmittance, 1.08)
+  const lightX = (lighting.pointKind === 'none' ? .35 : lighting.pointX)*width
+  const lightY = (lighting.pointKind === 'none' ? .12 : lighting.pointY)*height
 
   for (let y = 0; y < height; y++) {
     const fy = y % fSize
@@ -781,7 +787,7 @@ export async function renderPaperLayerCanvas(
       const lb = lightField[p4 + 2]
 
       // 纸面内部纤维明暗起伏（非塑料质感关键）
-      const fIdx = (fy * fSize + (x % fSize)) * 4
+      const fIdx = (((fy + depthIndex*73) % fSize) * fSize + ((x + depthIndex*127) % fSize)) * 4
       const fiberMod = 1 + ((fiberData[fIdx] - 128) / 128) * fiberAmt
 
       // 物理透射主色（保留背光宝石般的高饱和紫/金色彩层次 + 极微弱内腔底光）
@@ -801,7 +807,12 @@ export async function renderPaperLayerCanvas(
 
       // 细腻柔和的激光切面微高光（按连续覆盖率梯度平滑融合）
       if (edgeProx > 0.02 && rimStrength > 0.03) {
-        const edgeW = edgeProx * 0.44 * clamp(rimStrength, 0, 0.85)
+        // Cut faces turned toward the emitter catch more light than the far edge.
+        const nx = (x ? cov[i-1] : c) - (x+1 < width ? cov[i+1] : c)
+        const ny = (y ? cov[i-width] : c) - (y+1 < height ? cov[i+width] : c)
+        const dx = lightX-x, dy = lightY-y
+        const facing = (nx*dx+ny*dy)/Math.sqrt((nx*nx+ny*ny+.04)*(dx*dx+dy*dy+1))
+        const edgeW = edgeProx * (.39+.31*facing) * clamp(rimStrength, 0, 0.85)
         const rimR = clamp(sr * 1.12 + 16, 0, 255)
         const rimG = clamp(sg * 1.08 + 12, 0, 255)
         const rimB = clamp(sb * 1.04 + 8, 0, 255)
@@ -834,6 +845,7 @@ export async function composeLampFrontCanvas(
   const height = ratio >= 1 ? Math.max(160, Math.round(maxSide / ratio)) : maxSide
 
   const { canvas, ctx } = makeOffscreenCanvas(width, height)
+  lamp = await stageLamp(lamp, width, height)
   const { lighting } = lamp
 
   // 1. 背板与光源层 + 共享散射光场

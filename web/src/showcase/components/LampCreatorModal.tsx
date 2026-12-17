@@ -1,3 +1,4 @@
+import { sceneSettings } from '../graphics/LampScenery'
 /**
  * 纸雕灯制作工坊弹窗（LampCreatorModal）。
  *
@@ -136,7 +137,7 @@ function createInitialDraft(existing: PaperCutLamp | null): PaperCutLamp {
     height: preset.height,
     aspectRatio: preset.width / preset.height,
     sourceDataUrl: preset.sourceDataUrl,
-    layerMode: 'depth',
+    layerMode: 'single',
     frameColor: 'obsidian',
     lighting,
     background: 'none',
@@ -158,6 +159,7 @@ export function LampCreatorModal() {
 
   const existingLamp = editingLampId ? lamps.find((l) => l.id === editingLampId) ?? null : null
   const [draft, setDraft] = useState<PaperCutLamp>(() => createInitialDraft(existingLamp))
+  const splitVersion = useRef(0)
   const [sourcePattern, setSourcePattern] = useState<NormalizedPattern | null>(null)
   const [depthMapDataUrl, setDepthMapDataUrl] = useState<string | undefined>(undefined)
   const [targetLayerCount, setTargetLayerCount] = useState<number>(3)
@@ -180,9 +182,11 @@ export function LampCreatorModal() {
     const target = editingLampId ? lamps.find((l) => l.id === editingLampId) ?? null : null
     const next = createInitialDraft(target)
     setDraft(next)
-    setSourcePattern(null)
-    setDepthMapDataUrl(undefined)
-    setTargetLayerCount(Math.max(2, next.layers.length || 3))
+    splitVersion.current++
+    setSplitting(false)
+    setSourcePattern(next.splitSource ?? null)
+    setDepthMapDataUrl(next.customDepthUrl)
+    setTargetLayerCount(target ? Math.min(5, Math.max(2, next.layers.length)) : 3)
     setExploded(false)
     setSwing(false)
     setTab('layers')
@@ -232,7 +236,9 @@ export function LampCreatorModal() {
     mode: LampLayerMode,
     count: number,
     customDepthUrl?: string,
+    preset = draft.splitPreset ?? 'balanced',
   ) => {
+    const version = ++splitVersion.current
     setSplitting(true)
     try {
       const res = await layerSplitterService.split({
@@ -240,14 +246,23 @@ export function LampCreatorModal() {
         mode,
         layerCount: count,
         depthMapDataUrl: customDepthUrl,
+        preset,
       })
+      if (version !== splitVersion.current) return
+      setSourcePattern(pat)
+      setTargetLayerCount(count)
+      setDepthMapDataUrl(customDepthUrl)
       setDraft((prev) => ({
         ...prev,
+        foreground: !prev.splitSource && !editingLampId && prev.foreground === 'canopy' ? 'none' : prev.foreground,
         name: prev.name === '未命名纸雕灯' ? `${pat.name} · 纸雕灯` : prev.name,
         width: pat.width,
         height: pat.height,
         aspectRatio: pat.aspectRatio,
         sourceDataUrl: pat.originalDataUrl,
+        splitSource: pat,
+        customDepthUrl,
+        splitPreset: preset,
         layerMode: mode,
         layers: res.layers,
         backendSplit: res.backendUsed,
@@ -258,24 +273,27 @@ export function LampCreatorModal() {
         },
       }))
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '纸雕分层失败')
+      if (version === splitVersion.current) showToast(err instanceof Error ? err.message : '纸雕分层失败')
     } finally {
-      setSplitting(false)
+      if (version === splitVersion.current) setSplitting(false)
     }
   }
 
-  const handleUploadFile = async (file: File | undefined) => {
+  const handleUploadFile = async (file: File | undefined, kind: 'papercut' | 'image' | 'paired' = 'papercut') => {
     if (!file) return
+    const version = ++splitVersion.current
     setSplitting(true)
     try {
       const pat = await patternInputAdapter.normalize({ kind: 'file', file })
-      setSourcePattern(pat)
-      await runSplitForPattern(pat, draft.layerMode, targetLayerCount, depthMapDataUrl)
-      showToast(`已导入「${pat.name}」并完成纸雕分层`)
+      if (version !== splitVersion.current) return
+      const input = kind === 'paired' && sourcePattern
+        ? { ...sourcePattern, inputType: kind, referenceUrl: pat.originalDataUrl }
+        : { ...pat, inputType: kind }
+      await runSplitForPattern(input, kind === 'image' && draft.layerMode === 'single' ? 'auto' : draft.layerMode, targetLayerCount)
     } catch (err) {
       showToast(err instanceof Error ? err.message : '无法解析所选文件')
     } finally {
-      setSplitting(false)
+      if (version === splitVersion.current) setSplitting(false)
     }
   }
 
@@ -286,11 +304,9 @@ export function LampCreatorModal() {
         name: '01矩阵剪纸',
         text: binaryInputText,
       })
-      setSourcePattern(pat)
       setBinaryDialogOpen(false)
       setBinaryInputText('')
-      await runSplitForPattern(pat, draft.layerMode, targetLayerCount, depthMapDataUrl)
-      showToast('已解析 0/1 二值矩阵并生成纸雕灯')
+      await runSplitForPattern(pat, draft.layerMode, targetLayerCount)
     } catch (err) {
       showToast(err instanceof Error ? err.message : '0/1 二值编码格式不正确')
     }
@@ -307,9 +323,7 @@ export function LampCreatorModal() {
         kind: 'project-layer',
         layer: activeProjectLayer,
       })
-      setSourcePattern(pat)
-      await runSplitForPattern(pat, draft.layerMode, targetLayerCount, depthMapDataUrl)
-      showToast('已承接前序工作台剪纸掩码')
+      await runSplitForPattern(pat, draft.layerMode, targetLayerCount)
     } catch {
       showToast('导入工作台图层失败')
     } finally {
@@ -320,6 +334,8 @@ export function LampCreatorModal() {
   const handleLoadPreset = (key: LampPresetKey) => {
     const meta = LAMP_PRESETS.find((p) => p.key === key)!
     const built = buildPresetLampLayers(key)
+    splitVersion.current++
+    setSplitting(false)
     setSourcePattern(null)
     setDepthMapDataUrl(undefined)
     setTargetLayerCount(built.layers.length)
@@ -365,12 +381,16 @@ export function LampCreatorModal() {
         height: built.height,
         aspectRatio: built.width / built.height,
         sourceDataUrl: built.sourceDataUrl,
-        layerMode: 'depth',
+        layerMode: 'single',
+        subjectScale: 1,
+        subjectOffset: 0,
         frameColor: nextFrame,
         foreground: nextFg,
         background: nextBg,
         layers: built.layers,
         backendSplit: false,
+        splitSource: undefined,
+        customDepthUrl: undefined,
         splitNote: `已载入「${meta.title}」${built.layers.length} 层精装示范构图`,
         lighting: nextLighting,
       }
@@ -378,7 +398,7 @@ export function LampCreatorModal() {
   }
 
   const handleLayerModeChange = async (nextMode: LampLayerMode) => {
-    setDraft((prev) => ({ ...prev, layerMode: nextMode }))
+    if (!sourcePattern) setDraft((prev) => ({ ...prev, layerMode: nextMode }))
     if (sourcePattern) {
       await runSplitForPattern(sourcePattern, nextMode, targetLayerCount, depthMapDataUrl)
     } else if (nextMode === 'single' && draft.layers.length > 1) {
@@ -406,7 +426,6 @@ export function LampCreatorModal() {
   const handleDepthMapUpload = async (file: File | undefined) => {
     if (!file) return
     const url = await readFileAsDataUrl(file)
-    setDepthMapDataUrl(url)
     const pat =
       sourcePattern ??
       (await patternInputAdapter.normalize({
@@ -414,9 +433,8 @@ export function LampCreatorModal() {
         name: draft.name,
         dataUrl: draft.sourceDataUrl,
       }))
-    setSourcePattern(pat)
     await runSplitForPattern(pat, 'depth', targetLayerCount, url)
-    showToast('已按上传的深度图重新生成多层纸雕')
+
   }
 
   /** 点光源位置拖拽交互（在微缩画幅面板上点击或拖拽定位太阳/月亮） */
@@ -463,8 +481,8 @@ export function LampCreatorModal() {
       const vectorized = await Promise.all(
         draft.layers.map(async (layer) => {
           const res = await vectorizeMaskToSvg(layer.maskDataUrl, {
-            traceMaxSide: 320,
-            simplifyEpsilon: 1.15,
+            traceMaxSide: 640,
+            simplifyEpsilon: 0.9,
           })
           return { ...layer, svgDataUrl: res.svgDataUrl }
         }),
@@ -486,8 +504,8 @@ export function LampCreatorModal() {
     const layer = draft.layers[layerIdx]
     if (!layer) return
     const res = await vectorizeMaskToSvg(layer.maskDataUrl, {
-      traceMaxSide: 320,
-      simplifyEpsilon: 1.15,
+      traceMaxSide: 640,
+      simplifyEpsilon: 0.9,
       fillColor: '#1a120e',
       transparentBg: true,
     })
@@ -652,7 +670,7 @@ export function LampCreatorModal() {
                         className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-[#df3f38]/90 text-xs text-white hover:bg-[#e84b44]"
                       >
                         <Upload className="h-3.5 w-3.5" />
-                        上传文件
+                        上传剪纸
                       </button>
                       <button
                         onClick={() => void handleImportFromWorkspace()}
@@ -670,6 +688,21 @@ export function LampCreatorModal() {
                       </button>
                     </div>
 
+                    <div className="grid grid-cols-2 gap-2">
+                      {(['image', 'paired'] as const).map(kind => {
+                        const disabled = splitting || (kind === 'paired' && (!sourcePattern || sourcePattern.inputType === 'image'))
+                        return (
+                          <label key={kind} className={`rounded-lg border border-white/15 p-2 text-center text-xs ${disabled ? 'opacity-40' : 'cursor-pointer hover:bg-white/10'}`}>
+                            {kind === 'image' ? '上传风景原图' : sourcePattern?.referenceUrl ? '更换配对原图' : '为剪纸配原图'}
+                            <input hidden type="file" accept="image/png,image/jpeg,image/webp" disabled={disabled}
+                              onChange={e => { void handleUploadFile(e.target.files?.[0], kind); e.target.value = '' }} />
+                          </label>
+                        )
+                      })}
+                    </div>
+                    <p className="text-[11px] text-[#e0cbb2]/70">
+                      {splitting ? '正在分析画面与生成纸层…' : sourcePattern?.referenceUrl ? '已配对 · 选择智能或深度分层后使用原图引导' : '可先上传剪纸，再为它配原图。单独上传风景原图会启用多层分解（Beta 实验版）。'}
+                    </p>
                     {binaryDialogOpen && (
                       <div className="space-y-2 rounded-lg border border-[#ffe0c0]/15 bg-black/30 p-2.5">
                         <textarea
@@ -722,13 +755,18 @@ export function LampCreatorModal() {
                         [
                           {
                             id: 'single',
-                            title: '单层纸雕灯',
-                            desc: '保留单一完整剪纸主层，呈现纯粹剪影透光',
+                            title: '保留完整剪纸',
+                            desc: '适合单主体或细密纹样，可在光影面板添加独立衬景',
+                          },
+                          {
+                            id: 'auto',
+                            title: '智能自动分层',
+                            desc: '根据原图、插画色块或剪纸结构选择算法',
                           },
                           {
                             id: 'depth',
                             title: '根据深度图生成多层纸雕灯',
-                            desc: '默认 3 层（预留后端深度算法接口，支持上传自定义深度图）',
+                            desc: '从原图估计景深，或上传自定义灰度深度图',
                           },
                           {
                             id: 'adaptive',
@@ -746,12 +784,27 @@ export function LampCreatorModal() {
                               : 'border-[#ffe0c0]/12 bg-white/[0.03] text-[#e8d6c0]/80 hover:bg-white/8'
                           }`}
                         >
-                          <div className="font-medium">{opt.title}</div>
+                          <div className="flex items-center gap-2 font-medium">
+                            {opt.title}
+                            {opt.id !== 'single' && (
+                              <span className="rounded border border-amber-300/25 bg-amber-300/10 px-1.5 py-0.5 text-[10px] text-amber-200">Beta 实验版</span>
+                            )}
+                          </div>
                           <div className="mt-0.5 text-[10.5px] opacity-70">{opt.desc}</div>
                         </button>
                       ))}
                     </div>
 
+                    {draft.layerMode === 'adaptive' && sourcePattern?.inputType && sourcePattern.inputType !== 'papercut' && (
+                      <div className="flex gap-2">
+                        {(['balanced', 'silhouette', 'composition'] as const).map((key, i) => (
+                          <button key={key} onClick={() => void runSplitForPattern(sourcePattern, 'adaptive', targetLayerCount, depthMapDataUrl, key)}
+                            className={`rounded-md px-2 py-1 text-xs ${(draft.splitPreset ?? 'balanced') === key ? 'bg-[#d43831]/70' : 'bg-white/10'}`}>
+                            {['均衡', '明暗剪影', '构图景深'][i]}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {draft.layerMode !== 'single' && (
                       <div className="space-y-2 pt-1">
                         <div className="flex items-center justify-between">
@@ -761,7 +814,6 @@ export function LampCreatorModal() {
                               <button
                                 key={n}
                                 onClick={async () => {
-                                  setTargetLayerCount(n)
                                   const pat =
                                     sourcePattern ??
                                     (await patternInputAdapter.normalize({
@@ -769,7 +821,6 @@ export function LampCreatorModal() {
                                       name: draft.name,
                                       dataUrl: draft.sourceDataUrl,
                                     }))
-                                  setSourcePattern(pat)
                                   await runSplitForPattern(pat, draft.layerMode, n, depthMapDataUrl)
                                 }}
                                 className={`h-6 w-7 rounded-md text-[11px] ${
@@ -784,6 +835,11 @@ export function LampCreatorModal() {
                           </div>
                         </div>
 
+                        {draft.layerMode === 'depth' && depthMapDataUrl && sourcePattern && (
+                          <button className="text-xs text-orange-200" onClick={() => void runSplitForPattern(sourcePattern, 'depth', targetLayerCount)}>
+                            移除自定义深度图
+                          </button>
+                        )}
                         {draft.layerMode === 'depth' && (
                           <button
                             onClick={() => depthInputRef.current?.click()}
@@ -825,6 +881,7 @@ export function LampCreatorModal() {
                             <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-white/10 text-[10px] font-semibold text-[#ffd79e]">
                               L{idx + 1}
                             </span>
+                            <img className="h-8 w-10 rounded bg-black/40 object-contain" src={layer.maskDataUrl} alt={layer.name + '掩码'} />
                             <span className="truncate text-[11.5px] text-[#f5e7d5]">{layer.name}</span>
                             {layer.svgDataUrl && (
                               <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] text-emerald-300">
@@ -1181,6 +1238,34 @@ export function LampCreatorModal() {
                   {/* 背景层 & 前景帧景装饰 */}
                   <section className="space-y-3 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
                     <div>
+                      <span className="mb-1.5 block font-medium text-[#ffebd0]">纸雕衬景 · 搭配灯光</span>
+                      <div className="grid grid-cols-2 gap-2">
+                        {(['moonLake', 'oldTown'] as const).map(scene => (
+                          <button key={scene} className="rounded-lg border border-white/15 bg-white/5 py-2 text-xs hover:bg-white/10"
+                            onClick={() => setDraft(prev => ({
+                              ...prev, ...sceneSettings(scene),
+                              subjectScale: .38, subjectOffset: .01,
+                              lighting: { ...prev.lighting, ...sceneSettings(scene).lighting },
+                              layers: !prev.splitSource && !editingLampId
+                                ? prev.layers.map(layer => ({ ...layer, visible: false })) : prev.layers,
+                            }))}>
+                            {scene === 'moonLake' ? '月下同行' : '金陵灯火'}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="mt-1.5 text-[10.5px] text-[#e0cbb2]/70">套用时同步调整灯光和主体大小。未导入作品时隐藏示范图层，可在图层栈恢复。</p>
+                    </div>
+                    <button className="text-[11px] text-amber-200 hover:underline"
+                      onClick={() => setDraft(prev => ({ ...prev, subjectScale: 1, subjectOffset: 0 }))}>
+                      恢复主体原始大小与位置
+                    </button>
+                    <RangeControl label="主体大小" min={.2} max={1} step={.02}
+                      value={draft.subjectScale ?? 1} format={v => Math.round(v*100)+'%'}
+                      onChange={v => setDraft(prev => ({ ...prev, subjectScale: v }))} />
+                    <RangeControl label="主体上下位置" min={-.35} max={.35} step={.01}
+                      value={draft.subjectOffset ?? 0} format={v => Math.round(v*100)+'%'}
+                      onChange={v => setDraft(prev => ({ ...prev, subjectOffset: v }))} />
+                    <div>
                       <span className="mb-1.5 block font-medium text-[#ffebd0]">背景装饰层（可选）</span>
                       <div className="grid grid-cols-3 gap-1.5">
                         {(
@@ -1188,6 +1273,10 @@ export function LampCreatorModal() {
                             { id: 'none', label: '无装饰' },
                             { id: 'stars', label: '细碎星空' },
                             { id: 'fireworks', label: '精致微烟花' },
+                            { id: 'peaks', label: '层峦古亭' },
+                            { id: 'river', label: '江上归帆' },
+                            { id: 'oldTown', label: '古城拱桥' },
+                            { id: 'moonLake', label: '星河远山' },
                           ] as Array<{ id: LampBackgroundEffect; label: string }>
                         ).map((opt) => (
                           <button
@@ -1207,7 +1296,7 @@ export function LampCreatorModal() {
 
                     <div>
                       <span className="mb-1.5 block font-medium text-[#ffebd0]">
-                        前景花纹帧景（可选 · 边缘点缀）
+                        前景剪影（可选）
                       </span>
                       <div className="grid grid-cols-4 gap-1.5">
                         {(
@@ -1216,6 +1305,10 @@ export function LampCreatorModal() {
                             { id: 'pine', label: '松枝' },
                             { id: 'bamboo', label: '竹叶' },
                             { id: 'canopy', label: '繁枝拱门' },
+                            { id: 'walkers', label: '携手人影' },
+                            { id: 'forest', label: '古木花径' },
+                            { id: 'willows', label: '柳岸垂丝' },
+                            { id: 'grove', label: '林间双人' },
                           ] as Array<{ id: LampForegroundEffect; label: string }>
                         ).map((opt) => (
                           <button

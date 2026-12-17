@@ -1,16 +1,4 @@
-/**
- * 纸雕灯分层服务（LayerSplitterService）。
- *
- * 支持三种分层模式：
- * 1. `single`   : 单层纸雕灯（直接使用归一化掩码作为 1 层）
- * 2. `depth`    : 根据深度图生成多层纸雕灯（默认 3 层；优先调用后端接口，不可用时使用深度图/智能景深回退）
- * 3. `adaptive` : 自适应图片分层（默认 3 层；按图像亮度/轮廓距离/结构层次自动拆分远、中、近三层）
- *
- * 设计亮点：
- * - 后端算法就绪后只需对接 `/api/layers/split`（或传入自定义 depthMapDataUrl），前端零侵入切换；
- * - 离线/后端未启动时，前端内置高质量的多层空间构图分层算法，确保纸雕灯立体层叠效果立刻呈现。
- */
-
+/** 分层接口与离线回退。 */
 import { api } from '../../api/client'
 import { vectorizeCanvasMaskSync, vectorizeMaskToSvg } from '../graphics/MaskVectorizer'
 import type { LampLayerMode, LampPaperLayer, NormalizedPattern } from '../types'
@@ -24,6 +12,7 @@ export interface SplitLayersOptions {
   /** 可选：用户或后端提供的外部深度图（灰度越亮代表越近前景） */
   depthMapDataUrl?: string
   /** 是否尝试优先调用后端 `/api/layers/split` 接口 */
+  preset?: 'balanced' | 'composition' | 'silhouette'
   preferBackend?: boolean
 }
 
@@ -124,7 +113,7 @@ export class LayerSplitterService {
     // 单层纸雕灯：优先沿用平滑矢量 SVG 掩码，若缺失则现场转换
     if (mode === 'single') {
       const svgDataUrl =
-        pattern.svgDataUrl ?? (await vectorizeMaskToSvg(pattern.maskDataUrl)).svgDataUrl
+        pattern.svgDataUrl ?? (await vectorizeMaskToSvg(pattern.maskDataUrl, { traceMaxSide: 800, simplifyEpsilon: 0.75, denoise: false })).svgDataUrl
       return {
         layers: [
           {
@@ -143,13 +132,19 @@ export class LayerSplitterService {
     }
 
     // 优先尝试后端分层算法接口（仅在后端已真正实现时采用，并自动转为平滑矢量 SVG）
-    if (preferBackend && !depthMapDataUrl) {
+    if (preferBackend) {
       try {
-        const res = await api.splitLayers(pattern.maskDataUrl, targetCount)
-        if (!res.stubbed && res.layers.length >= 2) {
+        const inputType = pattern.inputType ?? 'papercut'
+        const res = await api.splitLayers({
+          inputType, mode, nLayers: targetCount, preset: options.preset,
+          maskDataUrl: inputType === 'image' ? undefined : pattern.maskDataUrl,
+          originalDataUrl: inputType === 'image' ? pattern.originalDataUrl : pattern.referenceUrl,
+          depthMapDataUrl: mode === 'depth' ? depthMapDataUrl : undefined,
+        })
+        if (!res.stubbed && res.layers.length >= 1) {
           const vectorizedLayers = await Promise.all(
             res.layers.map(async (l, idx) => {
-              const vec = await vectorizeMaskToSvg(l.maskDataUrl)
+              const vec = await vectorizeMaskToSvg(l.maskDataUrl, { traceMaxSide: 640, simplifyEpsilon: 0.9 })
               return {
                 id: l.layerId || `lamp_layer_${idx}`,
                 name: l.name || pickLayerLabel(idx, res.layers.length),
@@ -167,12 +162,16 @@ export class LayerSplitterService {
             note: `${res.note || `已调用后端算法拆分为 ${res.layers.length} 层`} · 已矢量 SVG 抗锯齿平滑`,
           }
         }
-      } catch {
-        // 后端离线或未实现时静默回退到本地分层引擎，不阻塞前端交互
+      } catch (error) {
+        if (error instanceof Error && error.message.startsWith('422')) {
+          throw new Error(error.message.match(/"detail":"([^"]+)"/)?.[1] ?? '请检查分层输入')
+        }
+        console.warn('分层服务不可用，使用本地算法', error)
       }
     }
 
-    return this.splitLocally(pattern, mode, targetCount, depthMapDataUrl)
+    const fallback = await this.splitLocally(pattern, mode, targetCount, mode === 'depth' ? depthMapDataUrl : undefined)
+    return { ...fallback, note: '本地回退 · ' + fallback.note }
   }
 
   /**
@@ -282,8 +281,8 @@ export class LayerSplitterService {
         mode === 'depth'
           ? depthMapDataUrl
             ? `已按自定义深度图拆分为 ${count} 层并完成 SVG 矢量平滑`
-            : `已按景深估计拆分为 ${count} 层并完成 SVG 矢量平滑（待接入后端深度算法）`
-          : `已按自适应明暗结构拆分为 ${count} 层并完成 SVG 矢量平滑（待接入后端分层算法）`,
+            : `已按景深估计拆分为 ${count} 层并完成 SVG 矢量平滑`
+          : `已按自适应明暗结构拆分为 ${count} 层并完成 SVG 矢量平滑`,
     }
   }
 }

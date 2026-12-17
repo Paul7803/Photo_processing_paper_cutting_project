@@ -1,3 +1,4 @@
+import { stageLamp } from '../graphics/LampScenery'
 /**
  * 单场景独立 HTML 导出与本地 PNG 下载模块（HtmlExporter）。
  *
@@ -62,6 +63,7 @@ export async function exportPaperCutLampHtml(lamp: PaperCutLamp): Promise<string
   const maxSide = 640
   const w = ratio >= 1 ? maxSide : Math.max(200, Math.round(maxSide * ratio))
   const h = ratio >= 1 ? Math.max(200, Math.round(maxSide / ratio)) : maxSide
+  lamp = await stageLamp(lamp, w, h)
   const finish = FRAME_FINISH_PALETTE[lamp.frameColor]
   const { lighting } = lamp
 

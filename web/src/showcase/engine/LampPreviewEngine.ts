@@ -1,3 +1,4 @@
+import { stageLamp } from '../graphics/LampScenery'
 /**
  * 纸雕灯 3D 交互式预览引擎（LampPreviewEngine · 精装立体升级版）。
  *
@@ -186,6 +187,7 @@ export class LampPreviewEngine {
     const texW = ratio >= 1 ? texMax : Math.max(220, Math.round(texMax * ratio))
     const texH = ratio >= 1 ? Math.max(220, Math.round(texMax / ratio)) : texMax
 
+    lamp = await stageLamp(lamp, texW, texH)
     const { lighting } = lamp
     const visibleLayers = lamp.layers.filter((l) => l.visible)
     const total = visibleLayers.length
@@ -405,7 +407,7 @@ export class LampPreviewEngine {
 
     // 5. 精装立体深框 + 暗房墙面背光溢晕展台
     const barThick = 0.088
-    this.buildLuxuryFrame(boxW, boxH, boxDepth, barThick, lamp.frameColor)
+    this.buildLuxuryFrame(boxW, boxH, boxDepth, barThick, lamp.frameColor, backGroup)
     this.buildGalleryBackdrop(boxW, boxH, boxDepth, barThick, lighting)
 
     // 同步环境点光源色温
@@ -435,6 +437,7 @@ export class LampPreviewEngine {
     boxDepth: number,
     barThick: number,
     colorKey: LampFrameColor,
+    backGroup: THREE.Group,
   ): void {
     const finish = FRAME_FINISH_PALETTE[colorKey]
     const totalDepth = boxDepth + 0.085
@@ -491,8 +494,13 @@ export class LampPreviewEngine {
     addBar(lip, boxH, 0.022, -boxW / 2 - lip / 2, 0, frontZ, innerCavityMat)
     addBar(lip, boxH, 0.022, boxW / 2 + lip / 2, 0, frontZ, innerCavityMat)
 
-    // 封闭背板外壳
-    addBar(boxW + barThick * 1.9, boxH + barThick * 1.9, 0.02, 0, 0, frameZ - totalDepth / 2 - 0.008, innerCavityMat)
+    // 展开时背壳跟随光源，避免随前框移动而遮住全部纸层。
+    const shell = new THREE.Mesh(
+      new THREE.BoxGeometry(boxW + barThick * 1.9, boxH + barThick * 1.9, 0.02),
+      innerCavityMat,
+    )
+    shell.position.z = frameZ - totalDepth / 2 - 0.008 - this.layerNodes[0].baseZ
+    backGroup.add(shell)
   }
 
   /** 构建暗房展台墙面、柔和背光溢晕与反光桌面（呼应图2/图3精装实拍氛围） */
