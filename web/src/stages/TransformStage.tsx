@@ -221,9 +221,9 @@ export function TransformStage() {
           </div>
         </Panel>
 
-        <Panel title="分层（3D 灯箱用）" right={<StubBadge />} >
+        <Panel title="分层（3D 灯箱用）· Beta 实验版">
           <div className="flex flex-col gap-3">
-            <p className="text-xs text-[#a3968a]">当前按纸边缘距离分带，仅用于分层预览，不是真实场景深度。拆分会替换当前图层列表，可撤销恢复。</p>
+            <p className="text-xs text-[#a3968a]">拆分会替换当前图层列表，可撤销恢复。</p>
             <Slider label="层数" value={nLayers} min={2} max={8} step={1} onChange={setNLayers} />
             <button
               onClick={split}

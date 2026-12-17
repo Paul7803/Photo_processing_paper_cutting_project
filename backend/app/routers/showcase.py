@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from ..core.registry import call
 from ..schemas import AnimateRequest, AnimateResponse, SplitRequest, SplitResponse
@@ -12,7 +12,10 @@ router = APIRouter(tags=["showcase"])
 
 @router.post("/layers/split", response_model=SplitResponse)
 def split_layers(req: SplitRequest) -> SplitResponse:
-    result, stubbed = call("layers.split", req)
+    try:
+        result, stubbed = call("layers.split", req)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     result.stubbed = stubbed
     return result
 

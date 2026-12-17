@@ -178,7 +178,20 @@ export interface BridgeResponse {
   report: Report
 }
 
+export interface SplitRequest {
+  maskDataUrl?: string
+  originalDataUrl?: string
+  depthMapDataUrl?: string
+  inputType: 'image' | 'paired' | 'papercut'
+  mode: 'auto' | 'depth' | 'adaptive'
+  preset?: 'balanced' | 'composition' | 'silhouette'
+  nLayers: number
+}
+
 export interface SplitResponse {
+  algorithm?: string
+  elapsedMs?: number
+  warnings?: string[]
   layers: Layer[]
   stubbed: boolean
   note: string

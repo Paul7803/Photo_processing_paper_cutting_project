@@ -12,3 +12,40 @@ body {
 .font-serif-cn {
   font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
 }
+
+/* 剪纸工作室 24 小时日月渐变时间轴样式 */
+.studio-time-slider {
+  background: linear-gradient(90deg, #4b5c8a 0%, #f3a14b 26%, #ffe0a3 52%, #e88446 76%, #344169 100%);
+}
+.studio-time-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 35%, #fff8d6 0%, #ffb03a 58%, #e26d18 100%);
+  border: 1.5px solid rgba(255, 245, 220, 0.85);
+  box-shadow: 0 0 10px rgba(255, 174, 58, 0.9), 0 0 2px rgba(255, 255, 255, 0.8);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+.studio-time-slider.night::-webkit-slider-thumb {
+  background: radial-gradient(circle at 35% 35%, #f4f8ff 0%, #9cbcff 65%, #5c7cc2 100%);
+  box-shadow: 0 0 10px rgba(145, 182, 255, 0.85);
+}
+.studio-time-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+.studio-time-slider::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 245, 220, 0.85);
+  background: radial-gradient(circle at 38% 35%, #fff8d6 0%, #ffb03a 58%, #e26d18 100%);
+  box-shadow: 0 0 10px rgba(255, 174, 58, 0.9);
+  cursor: pointer;
+}
+.studio-time-slider.night::-moz-range-thumb {
+  background: radial-gradient(circle at 35% 35%, #f4f8ff 0%, #9cbcff 65%, #5c7cc2 100%);
+  box-shadow: 0 0 10px rgba(145, 182, 255, 0.85);
+}

@@ -1,272 +1,281 @@
-import { useEffect, useState } from 'react'
-import { api } from '../api/client'
-import { Panel } from '../components/Panel'
-import { Slider } from '../components/Slider'
-import { StubBadge } from '../components/StubBadge'
-import { LightBox } from '../three/LightBox'
-import { useProject } from '../store/useProject'
-import { DEFAULT_PAPER_COLOR } from '../types/project'
+/**
+ * 第四阶段「结果展示 · 剪纸工作室」（ShowcaseStage）。
+ *
+ * 将原有的简易 3D 灯箱与帧播放器重构为完整的中式剪纸工作室展示系统：
+ * - 挂载 `StudioSceneEngine` 原生 Three.js 室内光影工作坊；
+ * - 协调三大功能区（纸雕灯工作台 / 窗花剪纸展览墙 / 剪纸动起来）与可漫游的剪纸庭院；
+ * - 联动 24 小时平滑昼夜时间系统、全画幅截图相机、单场景独立 HTML 导出与沉浸全屏。
+ */
 
-type Tab = '3d' | 'anim'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { AnimateBoardPanel } from '../showcase/components/AnimateBoardPanel'
+import { OutdoorHud, type GardenEditor } from '../showcase/outdoor/OutdoorHud'
+import { ExhibitionPanel } from '../showcase/components/ExhibitionPanel'
+import { LampCreatorModal } from '../showcase/components/LampCreatorModal'
+import { ScreenshotModal } from '../showcase/components/ScreenshotModal'
+import { StudioHud } from '../showcase/components/StudioHud'
+import { WorkbenchDrawer } from '../showcase/components/WorkbenchDrawer'
+import { formatTimeMinutes } from '../showcase/engine/DayNightController'
+import { StudioSceneEngine } from '../showcase/engine/StudioSceneEngine'
+import {
+  downloadTextFile,
+  exportAnimatedBoardHtml,
+  exportExhibitionWallHtml,
+  exportPaperCutLampHtml,
+} from '../showcase/export/HtmlExporter'
+import { useShowcaseStore } from '../showcase/store/useShowcaseStore'
+import type { StudioZone } from '../showcase/types'
 
 export function ShowcaseStage() {
-  const { project, update, commit, setLayers, setBusy, setError, pushOp } = useProject()
-  const [tab, setTab] = useState<Tab>('3d')
+  const containerRef = useRef<HTMLDivElement>(null)
+  const engineRef = useRef<StudioSceneEngine | null>(null)
 
-  // 3D 灯箱参数（对照参考效果图的五项）
-  const [colorTemp, setColorTemp] = useState(3200)
-  const [brightness, setBrightness] = useState(1)
-  const [spacing, setSpacing] = useState(1.6)
-  const [exploded, setExploded] = useState(false)
-  const [swing, setSwing] = useState(false)
-  const [nLayers, setNLayers] = useState(4)
+  const [editor, setEditor] = useState<GardenEditor>(null)
+  const placement = useRef<Extract<GardenEditor, { kind: 'place' }> | null>(null)
+  const garden = useShowcaseStore((s) => s.outdoor)
+  const [bootReady, setBootReady] = useState(false)
+  const [flashActive, setFlashActive] = useState(false)
+  const [webglError, setWebglError] = useState<string | null>(null)
 
-  // 动画
-  const [nFrames, setNFrames] = useState(project.animation.nFrames)
-  const [fps, setFps] = useState(project.animation.fps)
-  const [amplitude, setAmplitude] = useState(8)
-  const [frames, setFrames] = useState<string[]>([])
-  const [frameNote, setFrameNote] = useState('')
-  const [frameStubbed, setFrameStubbed] = useState(false)
-  const [cursor, setCursor] = useState(0)
-  const [playing, setPlaying] = useState(false)
+  const activeZone = useShowcaseStore((s) => s.activeZone)
+  const time = useShowcaseStore((s) => s.time)
+  const lamps = useShowcaseStore((s) => s.lamps)
+  const exhibitions = useShowcaseStore((s) => s.exhibitions)
+  const selectedExhibitionId = useShowcaseStore((s) => s.selectedExhibitionId)
+  const animations = useShowcaseStore((s) => s.animations)
+  const lampCreatorOpen = useShowcaseStore((s) => s.lampCreatorOpen)
+  const outside = activeZone === 'door'
+  const screenshotDataUrl = useShowcaseStore((s) => s.screenshotDataUrl)
+  const immersive = useShowcaseStore((s) => s.immersive)
+  const toastMessage = useShowcaseStore((s) => s.toastMessage)
 
-  const active =
-    project.layers.find((l) => l.layerId === project.activeLayerId) ?? project.layers[0] ?? null
+  const setActiveZone = useShowcaseStore((s) => s.setActiveZone)
+  const openLampCreator = useShowcaseStore((s) => s.openLampCreator)
+  const selectExhibition = useShowcaseStore((s) => s.selectExhibition)
+  const setScreenshotDataUrl = useShowcaseStore((s) => s.setScreenshotDataUrl)
+  const setTimeMinutes = useShowcaseStore((s) => s.setTimeMinutes)
+  const showToast = useShowcaseStore((s) => s.showToast)
+
+  // 初始化 3D 工作室引擎
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container) return
+
+    let engine: StudioSceneEngine
+    try {
+      engine = new StudioSceneEngine(container, {
+        onZoneFocus: (zone) => setActiveZone(zone),
+        onLampClick: (lampId) => openLampCreator(lampId),
+        onExhibitionClick: (exId) => selectExhibition(exId),
+        onGardenMessage: showToast,
+        onGardenPick: (pick) => {
+          if (pick.kind === 'door') {
+            handleSelectZone('overview')
+          } else if (pick.kind === 'ground') {
+            const draft = placement.current?.draft
+            if (!draft) return
+            const state = useShowcaseStore.getState()
+            const actors = state.outdoor.actors.filter((a) => a.id !== draft.id)
+            state.setOutdoor({ ...state.outdoor, actors: [...actors, { ...draft, ...pick.at }] })
+            setEditor(null)
+          } else setEditor(pick)
+        },
+        onTimeAutoAdvance: (nextMinutes) => setTimeMinutes(nextMinutes),
+        onReady: () => setBootReady(true),
+      })
+    } catch (error) {
+      console.error(error)
+      setWebglError('当前浏览器环境无法初始化 WebGL 3D 工作室场景')
+      return
+    }
+
+    engineRef.current = engine
+    engine.setOutdoor(outside, false, false)
+    return () => {
+      engine.dispose()
+      engineRef.current = null
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // 打开纸雕灯独立 3D 工坊弹窗时暂停背景工作室渲染，避免双 WebGL 抢占主线程
+  useEffect(() => {
+    engineRef.current?.setPaused(lampCreatorOpen)
+  }, [lampCreatorOpen])
 
   useEffect(() => {
-    if (!playing || frames.length === 0) return
-    const timer = setInterval(() => setCursor((c) => (c + 1) % frames.length), 1000 / fps)
-    return () => clearInterval(timer)
-  }, [playing, frames.length, fps])
+    engineRef.current?.courtyard.sync(garden)
+    setEditor(null)
+  }, [garden])
 
-  const split = async () => {
-    if (!active) return
-    setError(null)
-    setBusy('正在拆分图层…')
-    try {
-      commit()
-      const res = await api.splitLayers(active.maskDataUrl, nLayers)
-      setLayers(res.layers)
-      pushOp({ tool: 'layers.split', label: `拆分为 ${nLayers} 层`, params: { nLayers }, stubbed: res.stubbed })
-    } catch (err) {
-      setError(String(err))
-    } finally {
-      setBusy(null)
+  useLayoutEffect(() => {
+    placement.current = editor?.kind === 'place' ? editor : null
+    engineRef.current?.setOutdoor(
+      outside,
+      !!screenshotDataUrl || (!!editor && !placement.current),
+      !!placement.current,
+    )
+  }, [outside, editor, screenshotDataUrl])
+
+  // 切换阶段或打开工程时，也恢复长卷的观看方向。
+  useEffect(() => {
+    if (activeZone === 'frieze') engineRef.current?.focusZone('frieze')
+  }, [activeZone])
+
+  // 同步 24 小时时间系统到 3D 场景
+  useEffect(() => {
+    engineRef.current?.setTimeState(time.enabled, time.autoCycle, time.minutes, time.minutesPerSecond)
+  }, [time.enabled, time.autoCycle, time.minutes, time.minutesPerSecond])
+
+  // 同步工作台纸雕灯陈列
+  useEffect(() => {
+    void engineRef.current?.syncLamps(lamps)
+  }, [lamps])
+
+  // 同步展览墙静态窗花与选中高亮
+  useEffect(() => {
+    void engineRef.current?.syncExhibitions(exhibitions)
+  }, [exhibitions])
+
+  useEffect(() => {
+    engineRef.current?.setSelectedExhibition(selectedExhibitionId)
+  }, [selectedExhibitionId])
+
+  // 同步「剪纸动起来」GIF 展板
+  useEffect(() => {
+    engineRef.current?.syncAnimations(animations)
+  }, [animations])
+
+  const handleSelectZone = (zone: StudioZone) => {
+    setEditor(null)
+    setActiveZone(zone)
+    engineRef.current?.focusZone(zone)
+  }
+
+  const handleCaptureScreenshot = () => {
+    const engine = engineRef.current
+    if (!engine) return
+    setFlashActive(true)
+    window.setTimeout(() => setFlashActive(false), 140)
+    const png = engine.captureScreenshot()
+    setScreenshotDataUrl(png)
+  }
+
+  const handleExportSubsceneHtml = async (target: 'lamp' | 'gallery' | 'animate') => {
+    if (target === 'lamp') {
+      const lamp = lamps[0]
+      if (!lamp) {
+        showToast('请先制作并保存至少一盏纸雕灯再导出')
+        return
+      }
+      const html = await exportPaperCutLampHtml(lamp)
+      downloadTextFile(html, `${lamp.name}_纸雕灯.html`)
+      showToast(`已导出「${lamp.name}」独立交互 HTML`)
+    } else if (target === 'gallery') {
+      const html = exportExhibitionWallHtml(exhibitions)
+      downloadTextFile(html, '窗花剪纸展览墙.html')
+      showToast('已导出窗花剪纸展览墙独立 HTML')
+    } else {
+      const html = exportAnimatedBoardHtml(animations)
+      downloadTextFile(html, '剪纸动起来展板.html')
+      showToast('已导出「剪纸动起来」动态展板独立 HTML')
     }
   }
 
-  const generateFrames = async () => {
-    if (!active) return
-    setError(null)
-    setBusy('正在生成循环帧…')
-    try {
-      const res = await api.animateFrames({
-        maskDataUrl: active.maskDataUrl,
-        pins: project.animation.pins,
-        targets: project.animation.targets.map((t) => ({ ...t, amplitude })),
-        nFrames,
-        fps,
-      })
-      setFrames(res.frames)
-      setFrameNote(res.note)
-      setFrameStubbed(res.stubbed)
-      setCursor(0)
-      setPlaying(true)
-      update((p) => {
-        p.animation = { ...p.animation, nFrames, fps }
-      })
-      pushOp({ tool: 'animate.frames', label: `生成 ${nFrames} 帧循环动画`, params: { nFrames, fps }, stubbed: res.stubbed })
-    } catch (err) {
-      setError(String(err))
-    } finally {
-      setBusy(null)
-    }
+  if (webglError) {
+    return (
+      <div className="flex h-full w-full items-center justify-center bg-[#18120e] text-sm text-[#e0cbb2]">
+        {webglError}
+      </div>
+    )
   }
 
   return (
-    <div className="grid h-full grid-cols-[1fr_320px] gap-4 p-4">
-      <div className="flex flex-col gap-3">
-        <div className="flex gap-2">
-          <button
-            onClick={() => setTab('3d')}
-            className={`rounded px-3 py-1.5 text-xs ${
-              tab === '3d' ? 'bg-[#c8102e] text-white' : 'bg-white/10 text-[#a3968a]'
-            }`}
-          >
-            3D 纸雕灯箱
-          </button>
-          <button
-            onClick={() => setTab('anim')}
-            className={`rounded px-3 py-1.5 text-xs ${
-              tab === 'anim' ? 'bg-[#c8102e] text-white' : 'bg-white/10 text-[#a3968a]'
-            }`}
-          >
-            循环动画
-          </button>
-        </div>
+    <div
+      className={
+        immersive
+          ? 'fixed inset-0 z-40 overflow-hidden bg-[#1a120d]'
+          : 'relative h-full w-full overflow-hidden bg-[#1a120d]'
+      }
+    >
+      {/* 3D 场景主画布 */}
+      <div ref={containerRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
 
-        <div className="flex-1 overflow-hidden rounded-lg border border-white/10 bg-[#14110f]">
-          {tab === '3d' ? (
-            <LightBox
-              layers={project.layers}
-              colorTemp={colorTemp}
-              brightness={brightness}
-              spacing={spacing}
-              exploded={exploded}
-              swing={swing}
-            />
-          ) : (
-            <div className="flex h-full items-center justify-center">
-              {frames.length > 0 ? (
-                <img
-                  src={frames[cursor]}
-                  alt={`第 ${cursor + 1} 帧`}
-                  className="max-h-full max-w-full object-contain"
-                  style={{ imageRendering: 'pixelated' }}
-                />
-              ) : (
-                <span className="text-xs text-[#7a6f66]">尚未生成帧，点击右侧"生成循环帧"</span>
-              )}
-            </div>
-          )}
-        </div>
+      {/* 电影感微暗角 */}
+      <div
+        className="pointer-events-none absolute inset-0 z-10"
+        style={{
+          background: 'radial-gradient(115% 105% at 50% 50%, transparent 62%, rgba(12, 7, 4, 0.34) 100%)',
+        }}
+      />
 
-        {tab === 'anim' && frames.length > 0 && (
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setPlaying((p) => !p)}
-              className="rounded bg-white/10 px-3 py-1.5 text-xs text-[#f2e9dc] hover:bg-white/15"
-            >
-              {playing ? '暂停' : '播放'}
-            </button>
-            <input
-              type="range"
-              min={0}
-              max={frames.length - 1}
-              value={cursor}
-              onChange={(e) => {
-                setPlaying(false)
-                setCursor(Number(e.target.value))
-              }}
-              className="h-1.5 flex-1 appearance-none rounded-full bg-white/10 accent-[#c8102e]"
+      {/* 截图快门白闪 */}
+      <div
+        className={`pointer-events-none absolute inset-0 z-40 bg-[#fff9ee] transition-opacity ${
+          flashActive ? 'opacity-70 duration-75' : 'opacity-0 duration-300'
+        }`}
+      />
+
+      {/* 首次加载暖光过场 */}
+      {!bootReady && (
+        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-[#1a120d] text-xs tracking-widest text-[#efd9bc]">
+          <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#ffd4a0]/25 border-t-[#e4463f]" />
+          <span>正在布置中式剪纸工作室光影场景…</span>
+        </div>
+      )}
+
+      {/* 工作室毛玻璃 HUD 与三大功能区特写抽屉（采用纵向 Flex 布局，确保抽屉永不遮挡顶部 HUD） */}
+      <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between gap-3 p-4 sm:p-5">
+        <StudioHud
+          onSelectZone={handleSelectZone}
+          onCaptureScreenshot={handleCaptureScreenshot}
+          onExportSubsceneHtml={(target) => void handleExportSubsceneHtml(target)}
+        />
+
+        {outside && <OutdoorHud editor={editor} setEditor={setEditor} />}
+        {!outside && activeZone === 'workbench' && (
+          <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-end">
+            <WorkbenchDrawer onCloseToOverview={() => handleSelectZone('overview')} />
+          </div>
+        )}
+        {!outside && activeZone === 'gallery' && (
+          <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-start">
+            <ExhibitionPanel
+              onCloseToOverview={() => handleSelectZone('overview')}
+              onFocusArtwork={(id) => engineRef.current?.focusExhibitionArtwork(id)}
+              onResetGalleryCamera={() => engineRef.current?.focusZone('gallery')}
             />
-            <span className="text-xs tabular-nums text-[#a3968a]">
-              {cursor + 1}/{frames.length}
-            </span>
-            <StubBadge show={frameStubbed} />
+          </div>
+        )}
+        {!outside && activeZone === 'animate' && (
+          <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-end">
+            <AnimateBoardPanel onCloseToOverview={() => handleSelectZone('overview')} />
           </div>
         )}
       </div>
 
-      <div className="flex flex-col gap-3 overflow-auto">
-        {tab === '3d' ? (
-          <>
-            <Panel title="光影控制">
-              <div className="flex flex-col gap-3">
-                <Slider
-                  label="背光色温"
-                  value={colorTemp}
-                  min={2000}
-                  max={8000}
-                  step={50}
-                  onChange={setColorTemp}
-                  format={(v) => `${v} K`}
-                />
-                <Slider
-                  label="背光亮度"
-                  value={brightness}
-                  min={0}
-                  max={2}
-                  step={0.05}
-                  onChange={setBrightness}
-                  format={(v) => `${Math.round(v * 100)}%`}
-                />
-                <Slider
-                  label="层间距"
-                  value={spacing}
-                  min={0.2}
-                  max={4}
-                  step={0.1}
-                  onChange={setSpacing}
-                  format={(v) => v.toFixed(2)}
-                />
-                <div className="flex gap-2">
-                  <button
-                    onClick={() => setExploded((v) => !v)}
-                    className={`flex-1 rounded px-3 py-1.5 text-xs ${
-                      exploded ? 'bg-[#c8102e] text-white' : 'bg-white/10 text-[#f2e9dc]'
-                    }`}
-                  >
-                    一键拉开
-                  </button>
-                  <button
-                    onClick={() => setSwing((v) => !v)}
-                    className={`flex-1 rounded px-3 py-1.5 text-xs ${
-                      swing ? 'bg-[#c8102e] text-white' : 'bg-white/10 text-[#f2e9dc]'
-                    }`}
-                  >
-                    摆动：{swing ? '开' : '关'}
-                  </button>
-                </div>
-                <p className="text-[11px] text-[#7a6f66]">拖拽旋转 · 滚轮缩放</p>
-              </div>
-            </Panel>
+      {/* 纸雕灯制作工坊模态框 */}
+      <LampCreatorModal />
 
-            <Panel title="分层">
-              <div className="flex flex-col gap-3">
-                <Slider label="层数" value={nLayers} min={2} max={8} step={1} onChange={setNLayers} />
-                <button
-                  onClick={split}
-                  className="rounded bg-white/10 px-3 py-1.5 text-xs text-[#f2e9dc] hover:bg-white/15"
-                >
-                  重新分层
-                </button>
-                <p className="text-[11px] text-[#7a6f66]">
-                  待实现：宣纸纹理、层间投影、真实透光衰减、木质相框材质
-                </p>
-              </div>
-            </Panel>
-          </>
-        ) : (
-          <Panel title="循环动画" right={<StubBadge show={frameStubbed} />}>
-            <div className="flex flex-col gap-3">
-              <Slider label="帧数" value={nFrames} min={2} max={24} step={1} onChange={setNFrames} />
-              <Slider label="帧率" value={fps} min={1} max={30} step={1} onChange={setFps} format={(v) => `${v} fps`} />
-              <Slider label="摆动幅度" value={amplitude} min={0} max={40} step={1} onChange={setAmplitude} />
-              <div className="rounded bg-white/5 p-2 text-[11px] leading-relaxed text-[#7a6f66]">
-                图钉 {project.animation.pins.length} 个 · 摆动点 {project.animation.targets.length} 个
-                <br />
-                待实现：在画布上点击拾取图钉与摆动点
-              </div>
-              <button
-                onClick={generateFrames}
-                className="rounded bg-[#c8102e] px-3 py-1.5 text-xs text-white hover:bg-[#a50e26]"
-              >
-                生成循环帧
-              </button>
-              {frameNote && <p className="text-[11px] text-[#7a6f66]">{frameNote}</p>}
-            </div>
-          </Panel>
-        )}
+      {/* 截图相机预览与本地保存 */}
+      <ScreenshotModal
+        dataUrl={screenshotDataUrl}
+        timeLabel={formatTimeMinutes(time.minutes)}
+        onClose={() => setScreenshotDataUrl(null)}
+        onSaved={() => showToast('高清全画幅截图已保存到本地')}
+      />
 
-        <Panel title="图层">
-          <ul className="flex flex-col gap-1.5 text-xs text-[#a3968a]">
-            {project.layers.map((l) => (
-              <li key={l.layerId} className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-2">
-                  <span
-                    className="inline-block h-3 w-3 rounded-sm border border-white/20"
-                    style={{ backgroundColor: l.paperColor || DEFAULT_PAPER_COLOR }}
-                  />
-                  {l.name || l.layerId}
-                </span>
-                <span>z = {l.zDepth}</span>
-              </li>
-            ))}
-            {project.layers.length === 0 && <li className="text-[#7a6f66]">暂无图层</li>}
-          </ul>
-        </Panel>
+      {bootReady && (
+        <div key={String(outside)} className="garden-fade pointer-events-none absolute inset-0 z-30" />
+      )}
+
+      {/* 居中轻量 Toast */}
+      <div
+        className={`pointer-events-none absolute bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[#ffdab2]/25 bg-[#18110d]/90 px-4 py-2 text-xs text-[#fbead5] shadow-xl backdrop-blur-md transition-all duration-300 ${
+          toastMessage ? 'translate-y-0 opacity-100' : 'translate-y-3 opacity-0'
+        }`}
+      >
+        {toastMessage}
       </div>
     </div>
   )

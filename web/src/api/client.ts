@@ -12,6 +12,7 @@ import type {
   Point,
   Report,
   SplitResponse,
+  SplitRequest,
   SvgExportResponse,
   SwingTarget,
   TransformParams,
@@ -62,8 +63,9 @@ export const api = {
     post<BridgeResponse>('/api/manufact/bridge', { maskDataUrl, minWidthPx }),
 
   // ---- 展示 ----
-  splitLayers: (maskDataUrl: string, nLayers: number) =>
-    post<SplitResponse>('/api/layers/split', { maskDataUrl, nLayers }),
+  splitLayers: (input: SplitRequest | string, nLayers = 3) =>
+    post<SplitResponse>('/api/layers/split',
+      typeof input === 'string' ? { maskDataUrl: input, nLayers } : input),
   animateFrames: (args: {
     maskDataUrl: string
     pins: Point[]

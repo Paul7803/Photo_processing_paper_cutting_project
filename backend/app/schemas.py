@@ -139,11 +139,19 @@ class BridgeResponse(BaseModel):
 # ---------- 展示 ----------
 
 class SplitRequest(BaseModel):
-    maskDataUrl: str
+    maskDataUrl: str | None = None
+    originalDataUrl: str | None = None
+    depthMapDataUrl: str | None = None
+    inputType: Literal["image", "papercut", "paired"] | None = None
+    mode: Literal["auto", "depth", "adaptive"] = "auto"
+    preset: Literal["balanced", "silhouette", "composition"] = "balanced"
     nLayers: int = Field(4, ge=2, le=8)
 
 
 class SplitResponse(BaseModel):
+    algorithm: str = ""
+    elapsedMs: int = 0
+    warnings: list[str] = Field(default_factory=list)
     layers: list[LayerModel]
     stubbed: bool = False
     note: str = ""
