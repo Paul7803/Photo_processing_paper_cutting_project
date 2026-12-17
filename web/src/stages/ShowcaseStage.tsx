@@ -3,13 +3,13 @@
  *
  * 将原有的简易 3D 灯箱与帧播放器重构为完整的中式剪纸工作室展示系统：
  * - 挂载 `StudioSceneEngine` 原生 Three.js 室内光影工作坊；
- * - 协调三大功能区（纸雕灯工作台 / 窗花剪纸展览墙 / 剪纸动起来）与预留「门外」入口；
+ * - 协调三大功能区（纸雕灯工作台 / 窗花剪纸展览墙 / 剪纸动起来）与可漫游的剪纸庭院；
  * - 联动 24 小时平滑昼夜时间系统、全画幅截图相机、单场景独立 HTML 导出与沉浸全屏。
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AnimateBoardPanel } from '../showcase/components/AnimateBoardPanel'
-import { DoorPortalModal } from '../showcase/components/DoorPortalModal'
+import { OutdoorHud, type GardenEditor } from '../showcase/outdoor/OutdoorHud'
 import { ExhibitionPanel } from '../showcase/components/ExhibitionPanel'
 import { LampCreatorModal } from '../showcase/components/LampCreatorModal'
 import { ScreenshotModal } from '../showcase/components/ScreenshotModal'
@@ -30,6 +30,9 @@ export function ShowcaseStage() {
   const containerRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<StudioSceneEngine | null>(null)
 
+  const [editor, setEditor] = useState<GardenEditor>(null)
+  const placement = useRef<Extract<GardenEditor, { kind: 'place' }> | null>(null)
+  const garden = useShowcaseStore((s) => s.outdoor)
   const [bootReady, setBootReady] = useState(false)
   const [flashActive, setFlashActive] = useState(false)
   const [webglError, setWebglError] = useState<string | null>(null)
@@ -41,7 +44,7 @@ export function ShowcaseStage() {
   const selectedExhibitionId = useShowcaseStore((s) => s.selectedExhibitionId)
   const animations = useShowcaseStore((s) => s.animations)
   const lampCreatorOpen = useShowcaseStore((s) => s.lampCreatorOpen)
-  const doorModalOpen = useShowcaseStore((s) => s.doorModalOpen)
+  const outside = activeZone === 'door'
   const screenshotDataUrl = useShowcaseStore((s) => s.screenshotDataUrl)
   const immersive = useShowcaseStore((s) => s.immersive)
   const toastMessage = useShowcaseStore((s) => s.toastMessage)
@@ -49,7 +52,6 @@ export function ShowcaseStage() {
   const setActiveZone = useShowcaseStore((s) => s.setActiveZone)
   const openLampCreator = useShowcaseStore((s) => s.openLampCreator)
   const selectExhibition = useShowcaseStore((s) => s.selectExhibition)
-  const setDoorModalOpen = useShowcaseStore((s) => s.setDoorModalOpen)
   const setScreenshotDataUrl = useShowcaseStore((s) => s.setScreenshotDataUrl)
   const setTimeMinutes = useShowcaseStore((s) => s.setTimeMinutes)
   const showToast = useShowcaseStore((s) => s.showToast)
@@ -65,16 +67,30 @@ export function ShowcaseStage() {
         onZoneFocus: (zone) => setActiveZone(zone),
         onLampClick: (lampId) => openLampCreator(lampId),
         onExhibitionClick: (exId) => selectExhibition(exId),
-        onDoorClick: () => setDoorModalOpen(true),
+        onGardenMessage: showToast,
+        onGardenPick: (pick) => {
+          if (pick.kind === 'door') {
+            handleSelectZone('overview')
+          } else if (pick.kind === 'ground') {
+            const draft = placement.current?.draft
+            if (!draft) return
+            const state = useShowcaseStore.getState()
+            const actors = state.outdoor.actors.filter((a) => a.id !== draft.id)
+            state.setOutdoor({ ...state.outdoor, actors: [...actors, { ...draft, ...pick.at }] })
+            setEditor(null)
+          } else setEditor(pick)
+        },
         onTimeAutoAdvance: (nextMinutes) => setTimeMinutes(nextMinutes),
         onReady: () => setBootReady(true),
       })
-    } catch {
+    } catch (error) {
+      console.error(error)
       setWebglError('当前浏览器环境无法初始化 WebGL 3D 工作室场景')
       return
     }
 
     engineRef.current = engine
+    engine.setOutdoor(outside, false, false)
     return () => {
       engine.dispose()
       engineRef.current = null
@@ -87,14 +103,28 @@ export function ShowcaseStage() {
     engineRef.current?.setPaused(lampCreatorOpen)
   }, [lampCreatorOpen])
 
+  useEffect(() => {
+    engineRef.current?.courtyard.sync(garden)
+    setEditor(null)
+  }, [garden])
+
+  useLayoutEffect(() => {
+    placement.current = editor?.kind === 'place' ? editor : null
+    engineRef.current?.setOutdoor(
+      outside,
+      !!screenshotDataUrl || (!!editor && !placement.current),
+      !!placement.current,
+    )
+  }, [outside, editor, screenshotDataUrl])
+
+  // 切换阶段或打开工程时，也恢复长卷的观看方向。
+  useEffect(() => {
+    if (activeZone === 'frieze') engineRef.current?.focusZone('frieze')
+  }, [activeZone])
+
   // 同步 24 小时时间系统到 3D 场景
   useEffect(() => {
-    engineRef.current?.setTimeState(
-      time.enabled,
-      time.autoCycle,
-      time.minutes,
-      time.minutesPerSecond,
-    )
+    engineRef.current?.setTimeState(time.enabled, time.autoCycle, time.minutes, time.minutesPerSecond)
   }, [time.enabled, time.autoCycle, time.minutes, time.minutesPerSecond])
 
   // 同步工作台纸雕灯陈列
@@ -117,13 +147,9 @@ export function ShowcaseStage() {
   }, [animations])
 
   const handleSelectZone = (zone: StudioZone) => {
+    setEditor(null)
     setActiveZone(zone)
     engineRef.current?.focusZone(zone)
-    if (zone === 'door') {
-      setDoorModalOpen(true)
-    } else {
-      setDoorModalOpen(false)
-    }
   }
 
   const handleCaptureScreenshot = () => {
@@ -179,8 +205,7 @@ export function ShowcaseStage() {
       <div
         className="pointer-events-none absolute inset-0 z-10"
         style={{
-          background:
-            'radial-gradient(115% 105% at 50% 50%, transparent 62%, rgba(12, 7, 4, 0.34) 100%)',
+          background: 'radial-gradient(115% 105% at 50% 50%, transparent 62%, rgba(12, 7, 4, 0.34) 100%)',
         }}
       />
 
@@ -207,12 +232,13 @@ export function ShowcaseStage() {
           onExportSubsceneHtml={(target) => void handleExportSubsceneHtml(target)}
         />
 
-        {activeZone === 'workbench' && (
+        {outside && <OutdoorHud editor={editor} setEditor={setEditor} />}
+        {!outside && activeZone === 'workbench' && (
           <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-end">
             <WorkbenchDrawer onCloseToOverview={() => handleSelectZone('overview')} />
           </div>
         )}
-        {activeZone === 'gallery' && (
+        {!outside && activeZone === 'gallery' && (
           <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-start">
             <ExhibitionPanel
               onCloseToOverview={() => handleSelectZone('overview')}
@@ -221,7 +247,7 @@ export function ShowcaseStage() {
             />
           </div>
         )}
-        {activeZone === 'animate' && (
+        {!outside && activeZone === 'animate' && (
           <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-end">
             <AnimateBoardPanel onCloseToOverview={() => handleSelectZone('overview')} />
           </div>
@@ -239,12 +265,9 @@ export function ShowcaseStage() {
         onSaved={() => showToast('高清全画幅截图已保存到本地')}
       />
 
-      {/* 门外空间预留入口 */}
-      <DoorPortalModal
-        open={doorModalOpen}
-        onClose={() => setDoorModalOpen(false)}
-        onBackToOverview={() => handleSelectZone('overview')}
-      />
+      {bootReady && (
+        <div key={String(outside)} className="garden-fade pointer-events-none absolute inset-0 z-30" />
+      )}
 
       {/* 居中轻量 Toast */}
       <div

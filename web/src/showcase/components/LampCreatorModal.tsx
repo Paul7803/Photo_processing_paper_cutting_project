@@ -16,12 +16,16 @@ import { sceneSettings } from '../graphics/LampScenery'
 import {
   Camera,
   Code2,
+  Copy,
   Eye,
   EyeOff,
   FileCode2,
+  Flame,
+  Frame,
   Layers,
   Lightbulb,
   Moon,
+  RotateCcw,
   Save,
   Sliders,
   Sparkles,
@@ -37,30 +41,60 @@ import {
   downloadTextFile,
   exportPaperCutLampHtml,
 } from '../export/HtmlExporter'
-import { FRAME_FINISH_PALETTE } from '../graphics/LampCompositor'
+import { FRAME_FINISH_PALETTE, renderLanternPanelCanvas } from '../graphics/LampCompositor'
 import { vectorizeMaskToSvg } from '../graphics/MaskVectorizer'
 import {
+  buildDefaultLanternPanels,
+  buildLanternPanelMask,
   buildPresetLampLayers,
+  createDemoLanternLamp,
   LAMP_PRESETS,
+  LANTERN_PANEL_PRESETS,
+  renderMotifAsLanternMask,
   type LampPresetKey,
+  type LanternPanelPresetKey,
+  type PaperCutMotif,
 } from '../graphics/PaperCutPresets'
 import { layerSplitterService } from '../input/LayerSplitterService'
 import { patternInputAdapter, readFileAsDataUrl } from '../input/PatternInputAdapter'
 import { useShowcaseStore } from '../store/useShowcaseStore'
 import {
   createDefaultLampLighting,
+  createDefaultLanternConfig,
+  getLampKind,
+  LANTERN_PAPER_RED_HEX,
+  STUDIO_INDOOR_LIGHT_COLOR,
   type AreaLightStyle,
   type LampBackgroundEffect,
   type LampForegroundEffect,
   type LampFrameColor,
+  type LampKind,
   type LampLayerMode,
   type LampLightingConfig,
+  type LanternConfig,
+  type LanternPanel,
   type NormalizedPattern,
   type PaperCutLamp,
   type PointLightKind,
 } from '../types'
 
 type InspectorTab = 'layers' | 'lighting' | 'craft'
+type LanternTab = 'panels' | 'glow'
+
+const LANTERN_GLOW_PRESETS: Array<{ name: string; color: string; desc?: string }> = [
+  { name: '室内暖光', color: STUDIO_INDOOR_LIGHT_COLOR, desc: '默认室内灯光色' },
+  { name: '烛火琥珀', color: '#ff9438' },
+  { name: '素雅暖白', color: '#fff0cf' },
+  { name: '绯红灯影', color: '#ff6a45' },
+  { name: '月白清辉', color: '#cde2ff' },
+]
+
+const LANTERN_TRADITIONAL_MOTIFS: Array<{ motif: PaperCutMotif; title: string }> = [
+  { motif: 'mandala', title: '团花万字' },
+  { motif: 'diamond-fu', title: '吉祥福字' },
+  { motif: 'dragon', title: '祥龙瑞云' },
+  { motif: 'peony', title: '花开富贵' },
+]
 
 const LIGHT_MOOD_PRESETS: Array<{
   name: string
@@ -114,9 +148,20 @@ const LIGHT_MOOD_PRESETS: Array<{
   },
 ]
 
-function createInitialDraft(existing: PaperCutLamp | null): PaperCutLamp {
+function createInitialDraft(existing: PaperCutLamp | null, initialKind: LampKind = 'shadowbox'): PaperCutLamp {
   if (existing) {
-    return structuredClone(existing)
+    const cloned = structuredClone(existing)
+    if (getLampKind(cloned) === 'lantern' && !cloned.lantern) {
+      cloned.lantern = createDefaultLanternConfig(buildDefaultLanternPanels())
+    }
+    return cloned
+  }
+  if (initialKind === 'lantern') {
+    return createDemoLanternLamp({
+      id: `lantern_${Date.now().toString(36)}`,
+      name: '未命名四面灯笼',
+      createdAt: Date.now(),
+    })
   }
   const preset = buildPresetLampLayers('palace-bridge')
   const lighting = createDefaultLampLighting()
@@ -133,6 +178,7 @@ function createInitialDraft(existing: PaperCutLamp | null): PaperCutLamp {
     id: `lamp_${Date.now().toString(36)}`,
     name: '未命名纸雕灯',
     createdAt: Date.now(),
+    kind: 'shadowbox',
     width: preset.width,
     height: preset.height,
     aspectRatio: preset.width / preset.height,
@@ -151,6 +197,7 @@ function createInitialDraft(existing: PaperCutLamp | null): PaperCutLamp {
 export function LampCreatorModal() {
   const open = useShowcaseStore((s) => s.lampCreatorOpen)
   const editingLampId = useShowcaseStore((s) => s.editingLampId)
+  const creatingLampKind = useShowcaseStore((s) => s.creatingLampKind)
   const lamps = useShowcaseStore((s) => s.lamps)
   const closeLampCreator = useShowcaseStore((s) => s.closeLampCreator)
   const saveLamp = useShowcaseStore((s) => s.saveLamp)
@@ -158,13 +205,15 @@ export function LampCreatorModal() {
   const activeProjectLayer = useActiveLayer()
 
   const existingLamp = editingLampId ? lamps.find((l) => l.id === editingLampId) ?? null : null
-  const [draft, setDraft] = useState<PaperCutLamp>(() => createInitialDraft(existingLamp))
+  const [draft, setDraft] = useState<PaperCutLamp>(() => createInitialDraft(existingLamp, creatingLampKind))
   const splitVersion = useRef(0)
   const [sourcePattern, setSourcePattern] = useState<NormalizedPattern | null>(null)
   const [depthMapDataUrl, setDepthMapDataUrl] = useState<string | undefined>(undefined)
   const [targetLayerCount, setTargetLayerCount] = useState<number>(3)
 
   const [tab, setTab] = useState<InspectorTab>('layers')
+  const [lanternTab, setLanternTab] = useState<LanternTab>('panels')
+  const [activePanelIdx, setActivePanelIdx] = useState<number>(0)
   const [exploded, setExploded] = useState(false)
   const [swing, setSwing] = useState(false)
   const [splitting, setSplitting] = useState(false)
@@ -176,11 +225,14 @@ export function LampCreatorModal() {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const depthInputRef = useRef<HTMLInputElement>(null)
 
+  const isLantern = getLampKind(draft) === 'lantern'
+  const lanternCfg: LanternConfig = draft.lantern ?? createDefaultLanternConfig(buildDefaultLanternPanels())
+
   // 每次打开弹窗时同步草稿
   useEffect(() => {
     if (!open) return
     const target = editingLampId ? lamps.find((l) => l.id === editingLampId) ?? null : null
-    const next = createInitialDraft(target)
+    const next = createInitialDraft(target, creatingLampKind)
     setDraft(next)
     splitVersion.current++
     setSplitting(false)
@@ -190,8 +242,11 @@ export function LampCreatorModal() {
     setExploded(false)
     setSwing(false)
     setTab('layers')
+    setLanternTab('panels')
+    setActivePanelIdx(0)
+    setBinaryDialogOpen(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, editingLampId])
+  }, [open, editingLampId, creatingLampKind])
 
   // 初始化与销毁 3D 纸雕灯预览引擎
   useEffect(() => {
@@ -228,6 +283,202 @@ export function LampCreatorModal() {
       ...prev,
       lighting: { ...prev.lighting, ...patch },
     }))
+  }
+
+  /** 更新四面灯笼专属配置（纸张颜色强制保持统一中国红） */
+  const updateLantern = (patch: Partial<LanternConfig>) => {
+    setDraft((prev) => {
+      const base = prev.lantern ?? createDefaultLanternConfig(buildDefaultLanternPanels())
+      const next: LanternConfig = {
+        ...base,
+        ...patch,
+        paperRedHex: LANTERN_PAPER_RED_HEX,
+      }
+      return {
+        ...prev,
+        kind: 'lantern',
+        layerMode: 'single',
+        lantern: next,
+        lighting: {
+          ...prev.lighting,
+          areaStyle: 'solid',
+          areaColor: next.glowColor,
+          areaIntensity: next.glowIntensity,
+          pointKind: 'none',
+        },
+      }
+    })
+  }
+
+  /** 更新四面灯笼中指定某一面的单层剪纸贴图 */
+  const updateLanternPanel = (index: number, patch: Partial<LanternPanel>) => {
+    setDraft((prev) => {
+      const base = prev.lantern ?? createDefaultLanternConfig(buildDefaultLanternPanels())
+      const nextPanels = base.panels.map((p, i) => (i === index ? { ...p, ...patch } : p)) as [
+        LanternPanel,
+        LanternPanel,
+        LanternPanel,
+        LanternPanel,
+      ]
+      return {
+        ...prev,
+        kind: 'lantern',
+        layerMode: 'single',
+        sourceDataUrl: index === 0 ? nextPanels[0].maskDataUrl : prev.sourceDataUrl,
+        lantern: {
+          ...base,
+          paperRedHex: LANTERN_PAPER_RED_HEX,
+          panels: nextPanels,
+        },
+      }
+    })
+  }
+
+  /** 在「相框纸雕灯（偏相片）」与「四面灯笼纸雕灯（单层红纸）」之间切换 */
+  const handleSwitchLampKind = (nextKind: LampKind) => {
+    if (getLampKind(draft) === nextKind) return
+    setExploded(false)
+    setSwing(false)
+    setBinaryDialogOpen(false)
+    if (nextKind === 'lantern') {
+      const nextLantern = draft.lantern ?? createDefaultLanternConfig(buildDefaultLanternPanels())
+      setDraft((prev) => ({
+        ...prev,
+        kind: 'lantern',
+        name:
+          prev.name === '未命名纸雕灯' || !prev.name.trim()
+            ? '未命名四面灯笼'
+            : prev.name,
+        width: 420,
+        height: 630,
+        aspectRatio: 420 / 630,
+        layerMode: 'single',
+        frameColor: prev.frameColor === 'obsidian' && !existingLamp ? 'walnut' : prev.frameColor,
+        lantern: { ...nextLantern, paperRedHex: LANTERN_PAPER_RED_HEX },
+        lighting: {
+          ...prev.lighting,
+          areaStyle: 'solid',
+          areaColor: nextLantern.glowColor,
+          areaIntensity: nextLantern.glowIntensity,
+          pointKind: 'none',
+        },
+        background: 'none',
+        foreground: 'none',
+        splitNote: '四面灯笼模式 · 仅支持单层统一中国红剪纸',
+      }))
+      setLanternTab('panels')
+      setActivePanelIdx(0)
+    } else {
+      const freshShadow = createInitialDraft(null, 'shadowbox')
+      setDraft((prev) => ({
+        ...freshShadow,
+        id: prev.id,
+        createdAt: prev.createdAt,
+        name:
+          prev.name === '未命名四面灯笼' || !prev.name.trim()
+            ? '未命名纸雕灯'
+            : prev.name,
+      }))
+      setTab('layers')
+    }
+  }
+
+  /** 将归一化剪纸直接作为单层贴图应用到当前选中的灯笼面 */
+  const applyPatternToLanternPanel = (pat: NormalizedPattern, panelIdx: number) => {
+    updateLanternPanel(panelIdx, {
+      title: pat.name || '自定义剪纸',
+      maskDataUrl: pat.maskDataUrl,
+      svgDataUrl: pat.svgDataUrl,
+      sourceDataUrl: pat.originalDataUrl,
+    })
+    previewEngineRef.current?.focusLanternPanel(panelIdx)
+  }
+
+  const handleSelectLanternPanel = (idx: number) => {
+    setActivePanelIdx(idx)
+    previewEngineRef.current?.focusLanternPanel(idx)
+  }
+
+  const handleApplyPanelToAllFaces = () => {
+    const src = lanternCfg.panels[activePanelIdx]
+    if (!src) return
+    const cloned = lanternCfg.panels.map((p) => ({
+      ...p,
+      title: src.title,
+      maskDataUrl: src.maskDataUrl,
+      svgDataUrl: src.svgDataUrl,
+      sourceDataUrl: src.sourceDataUrl,
+    })) as [LanternPanel, LanternPanel, LanternPanel, LanternPanel]
+    updateLantern({ panels: cloned })
+    showToast(`已将「${src.title}」同步贴至灯笼全部四面`)
+  }
+
+  const handleLoadLanternPanelPreset = (key: LanternPanelPresetKey) => {
+    const meta = LANTERN_PANEL_PRESETS.find((p) => p.key === key)!
+    const mask = buildLanternPanelMask(key, 420, 630)
+    updateLanternPanel(activePanelIdx, {
+      title: meta.title,
+      maskDataUrl: mask,
+      svgDataUrl: undefined,
+      sourceDataUrl: mask,
+    })
+    previewEngineRef.current?.focusLanternPanel(activePanelIdx)
+    showToast(`已将「${meta.title}」贴至${lanternCfg.panels[activePanelIdx].label}`)
+  }
+
+  const handleLoadLanternMotif = (motif: PaperCutMotif, title: string) => {
+    const mask = renderMotifAsLanternMask(motif, 420, 630)
+    updateLanternPanel(activePanelIdx, {
+      title,
+      maskDataUrl: mask,
+      svgDataUrl: undefined,
+      sourceDataUrl: mask,
+    })
+    previewEngineRef.current?.focusLanternPanel(activePanelIdx)
+    showToast(`已将「${title}」贴至${lanternCfg.panels[activePanelIdx].label}`)
+  }
+
+  const handleRestoreClassicFourPanels = () => {
+    updateLantern({ panels: buildDefaultLanternPanels() })
+    showToast('已载入四面经典套图（楼阁山水 / 戏曲人物 / 松鹤延年 / 荷塘月色）')
+  }
+
+  const handleVectorizeLanternPanels = async () => {
+    setSplitting(true)
+    try {
+      const nextPanels = (await Promise.all(
+        lanternCfg.panels.map(async (panel) => {
+          const res = await vectorizeMaskToSvg(panel.maskDataUrl, {
+            traceMaxSide: 320,
+            simplifyEpsilon: 1.15,
+          })
+          return { ...panel, svgDataUrl: res.svgDataUrl }
+        }),
+      )) as [LanternPanel, LanternPanel, LanternPanel, LanternPanel]
+      updateLantern({ panels: nextPanels })
+      showToast('已将四面单层剪纸全部转为平滑 SVG 矢量轮廓')
+    } catch {
+      showToast('SVG 矢量化处理失败')
+    } finally {
+      setSplitting(false)
+    }
+  }
+
+  const handleDownloadLanternPanelSvg = async (panelIdx: number) => {
+    const panel = lanternCfg.panels[panelIdx]
+    if (!panel) return
+    const res = await vectorizeMaskToSvg(panel.maskDataUrl, {
+      traceMaxSide: 320,
+      simplifyEpsilon: 1.15,
+      fillColor: LANTERN_PAPER_RED_HEX,
+      transparentBg: true,
+    })
+    downloadTextFile(
+      res.svg,
+      `${draft.name.trim() || '四面灯笼'}_${panel.label}_${panel.title}.svg`,
+      'image/svg+xml;charset=utf-8',
+    )
+    showToast(`已导出${panel.label}「${panel.title}」红纸切割 SVG`)
   }
 
   /** 执行分层算法（单层 / 深度图分层 / 自适应分层） */
@@ -286,10 +537,14 @@ export function LampCreatorModal() {
     try {
       const pat = await patternInputAdapter.normalize({ kind: 'file', file })
       if (version !== splitVersion.current) return
-      const input = kind === 'paired' && sourcePattern
-        ? { ...sourcePattern, inputType: kind, referenceUrl: pat.originalDataUrl }
-        : { ...pat, inputType: kind }
-      await runSplitForPattern(input, kind === 'image' && draft.layerMode === 'single' ? 'auto' : draft.layerMode, targetLayerCount)
+      if (isLantern) {
+        applyPatternToLanternPanel(pat, activePanelIdx)
+      } else {
+        const input = kind === 'paired' && sourcePattern
+          ? { ...sourcePattern, inputType: kind, referenceUrl: pat.originalDataUrl }
+          : { ...pat, inputType: kind }
+        await runSplitForPattern(input, kind === 'image' && draft.layerMode === 'single' ? 'auto' : draft.layerMode, targetLayerCount)
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '无法解析所选文件')
     } finally {
@@ -306,7 +561,12 @@ export function LampCreatorModal() {
       })
       setBinaryDialogOpen(false)
       setBinaryInputText('')
-      await runSplitForPattern(pat, draft.layerMode, targetLayerCount)
+      if (isLantern) {
+        applyPatternToLanternPanel(pat, activePanelIdx)
+        showToast(`已将 0/1 二值矩阵单层贴至${lanternCfg.panels[activePanelIdx].label}`)
+      } else {
+        await runSplitForPattern(pat, draft.layerMode, targetLayerCount)
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '0/1 二值编码格式不正确')
     }
@@ -323,7 +583,12 @@ export function LampCreatorModal() {
         kind: 'project-layer',
         layer: activeProjectLayer,
       })
-      await runSplitForPattern(pat, draft.layerMode, targetLayerCount)
+      if (isLantern) {
+        applyPatternToLanternPanel(pat, activePanelIdx)
+        showToast(`已承接前序工作台剪纸至${lanternCfg.panels[activePanelIdx].label}`)
+      } else {
+        await runSplitForPattern(pat, draft.layerMode, targetLayerCount)
+      }
     } catch {
       showToast('导入工作台图层失败')
     } finally {
@@ -447,11 +712,19 @@ export function LampCreatorModal() {
   }
 
   const handleSave = (asNew = false) => {
+    const defaultName = isLantern ? '未命名四面灯笼' : '未命名纸雕灯'
     const finalLamp: PaperCutLamp = {
       ...draft,
-      id: asNew ? `lamp_${Date.now().toString(36)}` : draft.id,
-      name: draft.name.trim() || '未命名纸雕灯',
+      kind: isLantern ? 'lantern' : 'shadowbox',
+      id: asNew ? `${isLantern ? 'lantern' : 'lamp'}_${Date.now().toString(36)}` : draft.id,
+      name: draft.name.trim() || defaultName,
       createdAt: asNew ? Date.now() : draft.createdAt,
+      ...(isLantern
+        ? {
+            layerMode: 'single' as const,
+            lantern: { ...lanternCfg, paperRedHex: LANTERN_PAPER_RED_HEX },
+          }
+        : {}),
     }
     saveLamp(finalLamp)
     showToast(`已将「${finalLamp.name}」摆上纸雕灯工作台`)
@@ -549,7 +822,9 @@ export function LampCreatorModal() {
               纸雕灯制作工坊
             </h2>
             <span className="hidden rounded-full border border-[#ffe0c0]/15 bg-white/5 px-2.5 py-0.5 text-[11px] text-[#e0cbb2]/75 sm:inline-block">
-              比例 {draft.aspectRatio.toFixed(2)} · {draft.layers.length} 层 · {FRAME_FINISH_PALETTE[draft.frameColor].label}相框
+              {isLantern
+                ? `四面灯笼 · 单层中国红纸 · 亮度 ${Math.round(lanternCfg.glowIntensity * 100)}% · ${FRAME_FINISH_PALETTE[draft.frameColor].label}木框`
+                : `比例 ${draft.aspectRatio.toFixed(2)} · ${draft.layers.length} 层 · ${FRAME_FINISH_PALETTE[draft.frameColor].label}相框`}
             </span>
           </div>
           <button
@@ -570,10 +845,14 @@ export function LampCreatorModal() {
             {/* 左上角状态提示 */}
             <div className="pointer-events-none absolute left-4 top-4 flex flex-col gap-1.5">
               <div className="inline-flex items-center gap-2 rounded-full border border-[#ffe0c0]/15 bg-[#16100d]/80 px-3 py-1 text-[11px] text-[#f2e3d0] backdrop-blur-md">
-                <span>拖拽 360° 检视厚度与阴影 · 滚轮缩放</span>
-                {splitting && <span className="text-[#f5b95b]">正在分层计算…</span>}
+                <span>
+                  {isLantern
+                    ? '拖拽 360° 观赏四面红纸雕灯笼 · 滚轮缩放'
+                    : '拖拽 360° 检视厚度与阴影 · 滚轮缩放'}
+                </span>
+                {splitting && <span className="text-[#f5b95b]">正在处理…</span>}
               </div>
-              {draft.lighting.mode === 'interlayer' && (
+              {!isLantern && draft.lighting.mode === 'interlayer' && (
                 <div className="inline-flex items-center gap-1.5 rounded-full border border-[#f5b95b]/35 bg-[#f5b95b]/15 px-3 py-1 text-[11px] text-[#ffe0a3] backdrop-blur-md">
                   <Lightbulb className="h-3.5 w-3.5" />
                   <span>
@@ -586,26 +865,59 @@ export function LampCreatorModal() {
             {/* 底部预览快捷栏 */}
             <div className="absolute inset-x-4 bottom-4 flex flex-wrap items-center justify-between gap-2">
               <div className="inline-flex items-center gap-1.5 rounded-full border border-[#ffe0c0]/15 bg-[#16100d]/82 p-1 backdrop-blur-md">
-                <button
-                  onClick={() => setExploded((v) => !v)}
-                  className={`rounded-full px-3 py-1 text-xs transition ${
-                    exploded
-                      ? 'bg-[#df3f38] text-white'
-                      : 'text-[#f0e0cc]/80 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  {exploded ? '合拢灯箱' : '展开 Z 轴层叠'}
-                </button>
-                <button
-                  onClick={() => setSwing((v) => !v)}
-                  className={`rounded-full px-3 py-1 text-xs transition ${
-                    swing
-                      ? 'bg-[#f5b95b]/25 text-[#ffe1a6]'
-                      : 'text-[#f0e0cc]/80 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  {swing ? '停止摇曳' : '轻柔摇曳'}
-                </button>
+                {isLantern ? (
+                  <>
+                    <button
+                      onClick={() => setSwing((v) => !v)}
+                      className={`rounded-full px-3 py-1 text-xs transition ${
+                        swing
+                          ? 'bg-[#df3f38] text-white'
+                          : 'text-[#f0e0cc]/80 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {swing ? '停止旋转' : '360° 缓转'}
+                    </button>
+                    {lanternCfg.panels.map((p, idx) => (
+                      <button
+                        key={p.id}
+                        onClick={() => {
+                          setSwing(false)
+                          handleSelectLanternPanel(idx)
+                        }}
+                        className={`rounded-full px-2.5 py-1 text-[11px] transition ${
+                          activePanelIdx === idx
+                            ? 'bg-[#f5b95b]/25 text-[#ffe1a6]'
+                            : 'text-[#f0e0cc]/75 hover:bg-white/10 hover:text-white'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </>
+                ) : (
+                  <>
+                    <button
+                      onClick={() => setExploded((v) => !v)}
+                      className={`rounded-full px-3 py-1 text-xs transition ${
+                        exploded
+                          ? 'bg-[#df3f38] text-white'
+                          : 'text-[#f0e0cc]/80 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {exploded ? '合拢灯箱' : '展开 Z 轴层叠'}
+                    </button>
+                    <button
+                      onClick={() => setSwing((v) => !v)}
+                      className={`rounded-full px-3 py-1 text-xs transition ${
+                        swing
+                          ? 'bg-[#f5b95b]/25 text-[#ffe1a6]'
+                          : 'text-[#f0e0cc]/80 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {swing ? '停止摇曳' : '轻柔摇曳'}
+                    </button>
+                  </>
+                )}
               </div>
 
               <div className="inline-flex items-center gap-1.5 rounded-full border border-[#ffe0c0]/15 bg-[#16100d]/82 p-1 backdrop-blur-md">
@@ -627,35 +939,420 @@ export function LampCreatorModal() {
             </div>
           </div>
 
-          {/* 右侧：三分栏专业定制器 */}
+          {/* 右侧：灯型切换 + 专业定制器 */}
           <div className="flex min-h-0 flex-col border-l border-[#ffe0c0]/12 bg-[#1a130f]">
-            {/* 选项卡 */}
-            <div className="grid grid-cols-3 border-b border-[#ffe0c0]/12 bg-[#1e1612] p-1.5">
-              {(
-                [
-                  { id: 'layers', label: '① 导入与分层', icon: Layers },
-                  { id: 'lighting', label: '② 相框与光源', icon: Lightbulb },
-                  { id: 'craft', label: '③ 纸感与细节', icon: Sliders },
-                ] as const
-              ).map(({ id, label, icon: Icon }) => (
+            {/* 纸雕灯款式切换器（偏相片相框灯 vs 四面红纸灯笼） */}
+            <div className="border-b border-[#ffe0c0]/12 bg-[#19120e] px-3 py-2.5">
+              <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#e0cbb2]/70">
+                <span>选择纸雕灯款式</span>
+                <span>{isLantern ? '仅单层红纸 · 四面发光' : '支持单层/多层景深相框'}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
                 <button
-                  key={id}
-                  onClick={() => setTab(id)}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
-                    tab === id
-                      ? 'bg-gradient-to-b from-[#df3f38] to-[#c42d27] text-white shadow'
-                      : 'text-[#e0cbb2]/70 hover:bg-white/5 hover:text-[#fff3e4]'
+                  onClick={() => handleSwitchLampKind('shadowbox')}
+                  className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition ${
+                    !isLantern
+                      ? 'border-[#f5b95b]/80 bg-[#f5b95b]/16 text-[#fff5e2] shadow-sm'
+                      : 'border-[#ffe0c0]/12 bg-white/[0.03] text-[#e0cbb2]/70 hover:bg-white/8'
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
-                  {label}
+                  <Frame className="h-4 w-4 shrink-0 text-[#f5b95b]" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium">相框纸雕灯</div>
+                    <div className="text-[10px] opacity-70">偏相片 · 多层景深</div>
+                  </div>
                 </button>
-              ))}
+                <button
+                  onClick={() => handleSwitchLampKind('lantern')}
+                  className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition ${
+                    isLantern
+                      ? 'border-[#e85a52]/85 bg-[#d43831]/24 text-white shadow-sm'
+                      : 'border-[#ffe0c0]/12 bg-white/[0.03] text-[#e0cbb2]/70 hover:bg-white/8'
+                  }`}
+                >
+                  <Flame className="h-4 w-4 shrink-0 text-[#ff876b]" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium">四面灯笼灯</div>
+                    <div className="text-[10px] opacity-75">单层红纸 · 宫灯造型</div>
+                  </div>
+                </button>
+              </div>
             </div>
+
+            {/* 选项卡 */}
+            {isLantern ? (
+              <div className="grid grid-cols-2 border-b border-[#ffe0c0]/12 bg-[#1e1612] p-1.5">
+                {(
+                  [
+                    { id: 'panels', label: '① 四面单层剪纸', icon: Layers },
+                    { id: 'glow', label: '② 内部灯光与木框', icon: Lightbulb },
+                  ] as const
+                ).map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    onClick={() => setLanternTab(id)}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+                      lanternTab === id
+                        ? 'bg-gradient-to-b from-[#df3f38] to-[#c42d27] text-white shadow'
+                        : 'text-[#e0cbb2]/70 hover:bg-white/5 hover:text-[#fff3e4]'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-3 border-b border-[#ffe0c0]/12 bg-[#1e1612] p-1.5">
+                {(
+                  [
+                    { id: 'layers', label: '① 导入与分层', icon: Layers },
+                    { id: 'lighting', label: '② 相框与光源', icon: Lightbulb },
+                    { id: 'craft', label: '③ 纸感与细节', icon: Sliders },
+                  ] as const
+                ).map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    onClick={() => setTab(id)}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+                      tab === id
+                        ? 'bg-gradient-to-b from-[#df3f38] to-[#c42d27] text-white shadow'
+                        : 'text-[#e0cbb2]/70 hover:bg-white/5 hover:text-[#fff3e4]'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* 参数滚动区 */}
             <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs">
-              {tab === 'layers' && (
+              {isLantern && lanternTab === 'panels' && (
+                <>
+                  {/* 1. 选择要贴剪纸的面（四面统一 2:3 竖幅，仅支持单层红纸） */}
+                  <section className="space-y-2.5 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-[#ffebd0]">第一步 · 选择灯笼贴纸面（共四面）</span>
+                      <span className="rounded bg-[#b81d18]/35 px-1.5 py-0.5 text-[10px] text-[#ffd4cf]">
+                        仅单层 · 统一红纸
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-2">
+                      {lanternCfg.panels.map((panel, idx) => {
+                        const active = activePanelIdx === idx
+                        return (
+                          <button
+                            key={panel.id}
+                            onClick={() => handleSelectLanternPanel(idx)}
+                            className={`flex flex-col items-center gap-1.5 rounded-xl border p-1.5 text-center transition ${
+                              active
+                                ? 'border-[#e85a52] bg-[#d43831]/22 text-white shadow'
+                                : 'border-[#ffe0c0]/12 bg-black/25 text-[#e0cbb2]/80 hover:border-[#f5b95b]/40 hover:bg-white/8'
+                            }`}
+                          >
+                            <div
+                              className="relative w-full overflow-hidden rounded-md border border-[#ffe0c0]/20 bg-[#180d0a]"
+                              style={{ aspectRatio: '2 / 3' }}
+                            >
+                              <LanternPanelThumb
+                                maskSource={panel.svgDataUrl ?? panel.maskDataUrl}
+                                glowColor={lanternCfg.glowColor}
+                                glowIntensity={lanternCfg.glowIntensity}
+                                paperFiberStrength={lanternCfg.paperFiberStrength}
+                              />
+                            </div>
+                            <div className="w-full truncate text-[10.5px] font-medium">{panel.label}</div>
+                            <div className="w-full truncate text-[9.5px] opacity-65">{panel.title}</div>
+                          </button>
+                        )
+                      })}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <button
+                        onClick={handleApplyPanelToAllFaces}
+                        className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[#ffe0c0]/16 bg-white/8 py-1.5 text-[11px] text-[#f6e8d6] hover:bg-white/15"
+                      >
+                        <Copy className="h-3 w-3" />
+                        将{lanternCfg.panels[activePanelIdx].label}同步到全部四面
+                      </button>
+                      <button
+                        onClick={handleRestoreClassicFourPanels}
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#f5b95b]/30 bg-[#f5b95b]/10 px-2.5 py-1.5 text-[11px] text-[#ffe1a6] hover:bg-[#f5b95b]/20"
+                        title="一键恢复概念图四面主题"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        四面套图
+                      </button>
+                    </div>
+                  </section>
+
+                  {/* 2. 为当前选中面导入单层剪纸图 */}
+                  <section className="space-y-2.5 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-[#ffebd0]">
+                        第二步 · 为「{lanternCfg.panels[activePanelIdx].label}」贴单层剪纸图
+                      </span>
+                      <span className="text-[10.5px] text-[#e0cbb2]/55">PNG / JPG / SVG / 01</span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <button
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-[#df3f38]/90 text-xs text-white hover:bg-[#e84b44]"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        上传剪纸
+                      </button>
+                      <button
+                        onClick={() => void handleImportFromWorkspace()}
+                        className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#ffe0c0]/18 bg-white/8 text-[#f6e8d6] hover:bg-white/15"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-[#f0b45c]" />
+                        工作台作品
+                      </button>
+                      <button
+                        onClick={() => setBinaryDialogOpen((v) => !v)}
+                        className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#ffe0c0]/18 bg-white/8 text-[#f6e8d6] hover:bg-white/15"
+                      >
+                        <FileCode2 className="h-3.5 w-3.5" />
+                        01 编码
+                      </button>
+                    </div>
+
+                    {binaryDialogOpen && (
+                      <div className="space-y-2 rounded-lg border border-[#ffe0c0]/15 bg-black/30 p-2.5">
+                        <textarea
+                          rows={4}
+                          value={binaryInputText}
+                          onChange={(e) => setBinaryInputText(e.target.value)}
+                          placeholder="粘贴 0/1 二值矩阵（将自动转为单层红纸剪纸贴至当前面）…"
+                          className="w-full rounded-md border border-white/10 bg-black/40 p-2 font-mono text-[11px] text-[#f5e7d5] outline-none focus:border-[#df3f38]"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button
+                            onClick={() => setBinaryDialogOpen(false)}
+                            className="rounded px-2.5 py-1 text-[11px] text-[#d6c2ac] hover:bg-white/10"
+                          >
+                            取消
+                          </button>
+                          <button
+                            onClick={() => void handleImportBinaryText()}
+                            className="rounded bg-[#df3f38] px-3 py-1 text-[11px] text-white"
+                          >
+                            解析贴图
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 四面灯笼内置单层红纸主题 */}
+                    <div className="pt-1">
+                      <div className="mb-1.5 text-[11px] text-[#e0cbb2]/65">
+                        内置灯笼单层红纸范例（点击替换{lanternCfg.panels[activePanelIdx].label}）：
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {LANTERN_PANEL_PRESETS.map((p) => (
+                          <button
+                            key={p.key}
+                            onClick={() => handleLoadLanternPanelPreset(p.key)}
+                            className="rounded-lg border border-[#ffe0c0]/12 bg-white/[0.04] px-2.5 py-1.5 text-left transition hover:border-[#f5b95b]/45 hover:bg-white/10"
+                          >
+                            <div className="font-medium text-[#fff1df]">{p.title}</div>
+                            <div className="text-[10px] text-[#e0cbb2]/55">{p.subtitle}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="pt-0.5">
+                      <div className="mb-1.5 text-[11px] text-[#e0cbb2]/65">传统红窗花速选：</div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {LANTERN_TRADITIONAL_MOTIFS.map((m) => (
+                          <button
+                            key={m.motif}
+                            onClick={() => handleLoadLanternMotif(m.motif, m.title)}
+                            className="rounded-lg border border-[#ffe0c0]/12 bg-white/[0.03] py-1.5 text-center text-[11px] text-[#f2e2ce] transition hover:border-[#e85a52]/60 hover:bg-[#d43831]/18"
+                          >
+                            {m.title}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* 3. SVG 抗锯齿与导出单面切割图 */}
+                  <section className="space-y-2 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-[#ffebd0]">矢量精细化与单面切割图</span>
+                      <button
+                        disabled={splitting}
+                        onClick={() => void handleVectorizeLanternPanels()}
+                        className="rounded-md border border-[#f5b95b]/35 bg-[#f5b95b]/12 px-2 py-0.5 text-[10.5px] text-[#ffe1a6] transition hover:bg-[#f5b95b]/22 disabled:opacity-50"
+                      >
+                        ✦ 四面 SVG 抗锯齿
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {lanternCfg.panels.map((p, idx) => (
+                        <button
+                          key={p.id}
+                          onClick={() => void handleDownloadLanternPanelSvg(idx)}
+                          className="flex items-center justify-between rounded-lg border border-[#ffe0c0]/10 bg-black/25 px-2.5 py-1.5 text-[11px] text-[#e8d6c0] hover:bg-white/10"
+                        >
+                          <span className="truncate">
+                            {p.label} · {p.title}
+                          </span>
+                          <span className="shrink-0 text-[10px] text-[#ffd79e]">导出SVG</span>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                </>
+              )}
+
+              {isLantern && lanternTab === 'glow' && (
+                <>
+                  {/* 统一红纸说明与纤维质感 */}
+                  <section className="space-y-2.5 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-[#ffebd0]">剪纸纸张颜色（统一红色）</span>
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#e85a52]/40 bg-[#b81d18]/25 px-2.5 py-0.5 text-[10.5px] text-[#ffd6d1]">
+                        <span
+                          className="inline-block h-2.5 w-2.5 rounded-full border border-white/40"
+                          style={{ backgroundColor: LANTERN_PAPER_RED_HEX }}
+                        />
+                        传统中国红（固定）
+                      </span>
+                    </div>
+                    <p className="m-0 text-[11px] leading-relaxed text-[#e0cbb2]/65">
+                      四面灯笼纸雕灯统一采用中国红单层宣纸贴面，随内部灯芯颜色与亮度呈现自然的红纸背光透射与纤维质感。
+                    </p>
+                    <RangeControl
+                      label="宣纸纤维肌理强度"
+                      value={lanternCfg.paperFiberStrength}
+                      min={0}
+                      max={1}
+                      step={0.04}
+                      format={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => updateLantern({ paperFiberStrength: v })}
+                    />
+                  </section>
+
+                  {/* 内部发光颜色与亮度调节（默认与室内灯光同色） */}
+                  <section className="space-y-3 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-[#ffebd0]">内部灯芯发光颜色</span>
+                      <button
+                        onClick={() => updateLantern({ glowColor: STUDIO_INDOOR_LIGHT_COLOR })}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#f5b95b]/35 bg-[#f5b95b]/12 px-2 py-0.5 text-[10.5px] text-[#ffe1a6] transition hover:bg-[#f5b95b]/22"
+                        title="恢复与工作室室内台灯一致的暖光颜色"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        默认室内灯光色
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between rounded-lg bg-black/25 px-3 py-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="h-5 w-5 rounded-full border border-white/35 shadow-inner"
+                          style={{
+                            backgroundColor: lanternCfg.glowColor,
+                            boxShadow: `0 0 12px ${lanternCfg.glowColor}88`,
+                          }}
+                        />
+                        <div>
+                          <div className="text-[11.5px] font-medium text-[#fff2e0]">自定义发光色</div>
+                          <div className="font-mono text-[10px] uppercase text-[#e0cbb2]/60">
+                            {lanternCfg.glowColor}
+                            {lanternCfg.glowColor.toLowerCase() === STUDIO_INDOOR_LIGHT_COLOR
+                              ? ' · 同室内灯光'
+                              : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <input
+                        type="color"
+                        value={lanternCfg.glowColor}
+                        onChange={(e) => updateLantern({ glowColor: e.target.value })}
+                        className="h-8 w-14 cursor-pointer rounded border border-white/20 bg-transparent"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {LANTERN_GLOW_PRESETS.map((preset) => {
+                        const active =
+                          lanternCfg.glowColor.toLowerCase() === preset.color.toLowerCase()
+                        return (
+                          <button
+                            key={preset.name}
+                            onClick={() => updateLantern({ glowColor: preset.color })}
+                            className={`flex flex-col items-center gap-1 rounded-lg border px-1 py-1.5 text-[10px] transition ${
+                              active
+                                ? 'border-[#f5b95b] bg-[#f5b95b]/18 text-white'
+                                : 'border-[#ffe0c0]/12 bg-black/25 text-[#e0cbb2]/75 hover:bg-white/10'
+                            }`}
+                            title={preset.desc ?? preset.name}
+                          >
+                            <span
+                              className="h-4 w-4 rounded-full border border-white/35"
+                              style={{ backgroundColor: preset.color }}
+                            />
+                            <span className="truncate">{preset.name}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+
+                    <RangeControl
+                      label="内部发光亮度"
+                      value={lanternCfg.glowIntensity}
+                      min={0.2}
+                      max={2.0}
+                      step={0.05}
+                      format={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(v) => updateLantern({ glowIntensity: v })}
+                    />
+                  </section>
+
+                  {/* 木质灯架配色 */}
+                  <section className="space-y-2 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-[#ffebd0]">灯笼木框材质</span>
+                      <span className="text-[10.5px] text-[#e0cbb2]/55">中式回纹镂空框</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(['walnut', 'obsidian', 'ivory'] as LampFrameColor[]).map((c) => {
+                        const finish = FRAME_FINISH_PALETTE[c]
+                        const active = draft.frameColor === c
+                        return (
+                          <button
+                            key={c}
+                            onClick={() => setDraft((prev) => ({ ...prev, frameColor: c }))}
+                            className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 transition ${
+                              active
+                                ? 'border-[#f5b95b] bg-[#f5b95b]/15 text-white'
+                                : 'border-[#ffe0c0]/12 bg-white/[0.03] text-[#e0cbb2]/80 hover:bg-white/10'
+                            }`}
+                          >
+                            <span
+                              className="h-4 w-4 shrink-0 rounded-full border border-white/30 shadow-inner"
+                              style={{ backgroundColor: finish.baseHex }}
+                            />
+                            <span className="text-xs">{finish.label}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </section>
+                </>
+              )}
+
+              {!isLantern && tab === 'layers' && (
                 <>
                   {/* 1. 导入图片 */}
                   <section className="space-y-2.5 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
@@ -919,7 +1616,7 @@ export function LampCreatorModal() {
                 </>
               )}
 
-              {tab === 'lighting' && (
+              {!isLantern && tab === 'lighting' && (
                 <>
                   {/* 相框材质（黑/棕/白高级感） */}
                   <section className="space-y-2 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
@@ -1329,7 +2026,7 @@ export function LampCreatorModal() {
                 </>
               )}
 
-              {tab === 'craft' && (
+              {!isLantern && tab === 'craft' && (
                 <section className="space-y-3.5 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-4">
                   <span className="block font-medium text-[#ffebd0]">物理光影与宣纸质感微调</span>
 
@@ -1444,6 +2141,44 @@ export function LampCreatorModal() {
       </div>
     </div>
   )
+}
+
+function LanternPanelThumb({
+  maskSource,
+  glowColor,
+  glowIntensity,
+  paperFiberStrength,
+}: {
+  maskSource: string
+  glowColor: string
+  glowIntensity: number
+  paperFiberStrength: number
+}) {
+  const [thumbUrl, setThumbUrl] = useState<string>('')
+
+  useEffect(() => {
+    let cancelled = false
+    void renderLanternPanelCanvas(
+      maskSource,
+      {
+        glowColor,
+        glowIntensity,
+        paperRedHex: LANTERN_PAPER_RED_HEX,
+        paperFiberStrength,
+      },
+      96,
+      144,
+      1.0,
+    ).then((c) => {
+      if (!cancelled) setThumbUrl(c.toDataURL('image/png'))
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [maskSource, glowColor, glowIntensity, paperFiberStrength])
+
+  if (!thumbUrl) return null
+  return <img src={thumbUrl} alt="" className="h-full w-full object-cover" />
 }
 
 function RangeControl({

@@ -1,14 +1,15 @@
 import * as THREE from 'three'
 import { createSeededRandom, makeOffscreenCanvas } from '../graphics/ProceduralTextures'
-import type { LightingSnapshot } from './DayNightController'
 
 // One world space for the wall openings, threshold, courtyard floor and moving foliage.
 // Y = 0 is finished floor level. Outdoors extends towards negative Z.
 export const BACK_Z = -2.6
+export const WALL_DEPTH = 0.22
+export const FACADE_Z = BACK_Z - WALL_DEPTH
 export const WINDOW = { left: -2.26, right: 0.86, sill: 0.96, top: 2.58 }
 export const DOOR = { x: 2.02, width: 0.94, height: 2.18 }
 
-function horizon(night: boolean) {
+export function horizon(night: boolean) {
   const { canvas, ctx } = makeOffscreenCanvas(3072, 896)
   const { width, height } = canvas
   const sky = ctx.createLinearGradient(0, 0, 0, height)
@@ -72,7 +73,7 @@ function horizon(night: boolean) {
 const V = THREE.Vector3
 
 /** A single indexed mesh per culm, including joints, branchlets and curved leaf blades. */
-function bamboo(seed: number, radius: number) {
+export function bamboo(seed: number, radius: number) {
   const random = createSeededRandom(seed)
   const points: number[] = []
   const colors: number[] = []
@@ -144,81 +145,4 @@ function bamboo(seed: number, radius: number) {
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
   geometry.setIndex(indices)
   return geometry
-}
-
-export class StudioCourtyard extends THREE.Group {
-  private readonly day = new THREE.MeshBasicMaterial({ map: horizon(false), side: THREE.BackSide, fog: false, toneMapped: false })
-  private readonly night = new THREE.MeshBasicMaterial({
-    map: horizon(true), side: THREE.BackSide, fog: false, toneMapped: false, transparent: true, depthWrite: false,
-  })
-  private readonly ground = new THREE.MeshBasicMaterial({ toneMapped: false, vertexColors: true })
-  private readonly foliage = [0, 1, 2].map(() => new THREE.MeshBasicMaterial({
-    vertexColors: true, side: THREE.DoubleSide, fog: false, toneMapped: false,
-  }))
-  private readonly stalks: { mesh: THREE.Mesh; tilt: number; phase: number }[] = []
-
-  constructor() {
-    super()
-    this.position.z = BACK_Z
-    // Fold the top row into a dome so a low camera cannot see over the sky.
-    const arc = new THREE.CylinderGeometry(14, 14, 12, 96, 8, true, Math.PI / 2, Math.PI)
-    arc.translate(0, 5, 0)
-    const sky = arc.getAttribute('position')
-    for (let i = 0; i < sky.count; i++) {
-      if (sky.getY(i) > 10) sky.setXYZ(i, 0, 16, 0)
-    }
-    this.add(new THREE.Mesh(arc, this.day))
-    const stars = new THREE.Mesh(arc, this.night)
-    stars.renderOrder = -2
-    this.add(stars)
-    // Low relief softens the edge of the lawn when looking down through a pane.
-    const terrain = new THREE.PlaneGeometry(30, 15, 132, 72)
-    const points = terrain.getAttribute('position')
-    const colors: number[] = []
-    const noise = createSeededRandom(596)
-    for (let i = 0; i < points.count; i++) {
-      const x = points.getX(i)
-      const z = points.getY(i) + 7.5
-      const slope = THREE.MathUtils.smoothstep(z, 4.5, 13)
-      const variation = Math.sin(x * 1.8 + z) * 0.18 + Math.cos(z * 2.2) * 0.14 + noise() * 0.22
-      const shade = 0.93 + variation + slope * 0.32
-      colors.push(shade, shade, shade)
-      points.setZ(i, slope * (0.25 + variation * 0.47))
-    }
-    terrain.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
-    const lawn = new THREE.Mesh(terrain, this.ground)
-    lawn.rotation.x = -Math.PI / 2
-    lawn.position.set(0, 0, -7.5)
-    this.add(lawn)
-
-    const rand = createSeededRandom(183)
-    for (const edge of [WINDOW.left, WINDOW.right]) {
-      for (let i = 0; i < 9; i++) {
-        const layer = Math.floor(i / 3)
-        const mesh = new THREE.Mesh(bamboo(173 + this.stalks.length, 0.012 + 0.018 * rand()), this.foliage[layer])
-        const x = edge + (rand() - 0.5) * (0.98 + layer * 0.54) + (edge - DOOR.x) * layer * 0.08
-        mesh.position.set(x, 0, -0.98 - layer * 1.16 - rand() * 0.84)
-        const tilt = (rand() - 0.5) * 0.35
-        mesh.rotation.z = tilt
-        this.add(mesh)
-        this.stalks.push({ mesh, tilt, phase: rand() * Math.PI * 2 })
-      }
-    }
-  }
-
-  updateLight(s: LightingSnapshot) {
-    this.day.color.copy(s.daySkyTint)
-    this.night.opacity = s.nightSkyOpacity
-    this.ground.color.copy(s.bambooLeafColor).multiplyScalar(0.57)
-    this.foliage.forEach((m, layer) => {
-      m.color.copy(s.bambooLeafColor).lerp(s.daySkyTint, layer * 0.18 * (1 - s.nightFactor))
-      m.color.lerp(new THREE.Color(0x304b65), s.nightFactor * layer * 0.17)
-    })
-  }
-
-  sway(t: number) {
-    for (const { mesh, tilt, phase } of this.stalks) {
-      mesh.rotation.z = tilt + 0.006 * Math.sin(t * 0.81 + phase) + 0.003 * Math.sin(t * 1.34)
-    }
-  }
 }

@@ -9,6 +9,7 @@
  * 5. 展示工程快照（JSON 导入/导出）。
  */
 
+import { initialGarden, readGarden, type Garden } from '../outdoor/layout'
 import { create } from 'zustand'
 import {
   createInitialAnimations,
@@ -18,6 +19,7 @@ import {
 import type {
   AnimatedCutItem,
   ExhibitionArtwork,
+  LampKind,
   PaperCutLamp,
   ShowcaseProjectSnapshot,
   StudioTimeState,
@@ -25,6 +27,8 @@ import type {
 } from '../types'
 
 interface ShowcaseState {
+  outdoor: Garden
+  setOutdoor: (garden: Garden) => void
   activeZone: StudioZone
   time: StudioTimeState
   lamps: PaperCutLamp[]
@@ -34,10 +38,10 @@ interface ShowcaseState {
   /** 当前正在弹窗中编辑的纸雕灯 ID（null 表示新建模式） */
   lampCreatorOpen: boolean
   editingLampId: string | null
+  /** 新建纸雕灯时默认选中的形态（相框多层灯 vs 四面红纸灯笼） */
+  creatingLampKind: LampKind
   /** 当前在展览墙上点击 Zoom In 选中的单个窗花作品 ID */
   selectedExhibitionId: string | null
-  /** 门外空间预留提示弹窗 */
-  doorModalOpen: boolean
   /** 截图预览图 Data URL */
   screenshotDataUrl: string | null
   /** 沉浸全屏模式 */
@@ -47,9 +51,8 @@ interface ShowcaseState {
 
   // ---- 视角与弹窗 ----
   setActiveZone: (zone: StudioZone) => void
-  openLampCreator: (lampId?: string | null) => void
+  openLampCreator: (lampId?: string | null, initialKind?: LampKind) => void
   closeLampCreator: () => void
-  setDoorModalOpen: (open: boolean) => void
   setScreenshotDataUrl: (dataUrl: string | null) => void
   setImmersive: (immersive: boolean) => void
   showToast: (msg: string) => void
@@ -85,6 +88,8 @@ interface ShowcaseState {
 let toastTimer: number | null = null
 
 export const useShowcaseStore = create<ShowcaseState>((set, get) => ({
+  outdoor: initialGarden(),
+  setOutdoor: (outdoor) => set({outdoor}),
   activeZone: 'overview',
   time: {
     enabled: true,
@@ -98,8 +103,8 @@ export const useShowcaseStore = create<ShowcaseState>((set, get) => ({
 
   lampCreatorOpen: false,
   editingLampId: null,
+  creatingLampKind: 'shadowbox',
   selectedExhibitionId: null,
-  doorModalOpen: false,
   screenshotDataUrl: null,
   immersive: false,
   toastMessage: null,
@@ -110,16 +115,15 @@ export const useShowcaseStore = create<ShowcaseState>((set, get) => ({
       selectedExhibitionId: zone === 'gallery' ? s.selectedExhibitionId : null,
     })),
 
-  openLampCreator: (lampId = null) =>
+  openLampCreator: (lampId = null, initialKind = 'shadowbox') =>
     set({
       lampCreatorOpen: true,
       editingLampId: lampId,
+      creatingLampKind: initialKind,
       activeZone: 'workbench',
     }),
 
   closeLampCreator: () => set({ lampCreatorOpen: false, editingLampId: null }),
-
-  setDoorModalOpen: (open) => set({ doorModalOpen: open }),
 
   setScreenshotDataUrl: (dataUrl) => set({ screenshotDataUrl: dataUrl }),
 
@@ -196,6 +200,7 @@ export const useShowcaseStore = create<ShowcaseState>((set, get) => ({
     const s = get()
     return {
       version: 2,
+      outdoor: s.outdoor,
       savedAt: Date.now(),
       time: s.time,
       activeZone: s.activeZone,
@@ -208,6 +213,7 @@ export const useShowcaseStore = create<ShowcaseState>((set, get) => ({
   importSnapshot: (snapshot) => {
     if (!snapshot || typeof snapshot !== 'object') return
     set((s) => ({
+      outdoor: readGarden(snapshot.outdoor),
       time: snapshot.time ? { ...s.time, ...snapshot.time } : s.time,
       activeZone: snapshot.activeZone ?? 'overview',
       lamps: Array.isArray(snapshot.lamps) ? snapshot.lamps : s.lamps,

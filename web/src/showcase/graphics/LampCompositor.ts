@@ -20,15 +20,17 @@ import type {
   LampForegroundEffect,
   LampFrameColor,
   LampLightingConfig,
+  LanternConfig,
   PaperCutLamp,
 } from '../types'
+import { LANTERN_PAPER_RED_HEX } from '../types'
 import {
   createSeededRandom,
   getSpecialtyPaperFiberCanvas,
   makeOffscreenCanvas,
 } from './ProceduralTextures'
 
-/** 高级感相框色彩定义（曜石黑 / 胡桃棕 / 素雅白） */
+/** 高级感相框色彩定义（曜石黑 / 温润胡桃棕 / 素雅瓷白） */
 export const FRAME_FINISH_PALETTE: Record<
   LampFrameColor,
   {
@@ -42,27 +44,27 @@ export const FRAME_FINISH_PALETTE: Record<
 > = {
   obsidian: {
     label: '曜石黑',
-    baseHex: '#181615',
-    accentHex: '#2b2826',
-    innerHex: '#100e0d',
-    cssBorder: '#1b1918',
-    roughness: 0.4,
+    baseHex: '#232226',
+    accentHex: '#38373d',
+    innerHex: '#151417',
+    cssBorder: '#242327',
+    roughness: 0.34,
   },
   walnut: {
     label: '胡桃棕',
-    baseHex: '#4f301e',
-    accentHex: '#69422b',
-    innerHex: '#26150c',
-    cssBorder: '#4c2e1c',
-    roughness: 0.46,
+    baseHex: '#b5845c',
+    accentHex: '#caa07b',
+    innerHex: '#875e3d',
+    cssBorder: '#a87a54',
+    roughness: 0.38,
   },
   ivory: {
     label: '素雅白',
-    baseHex: '#ebe4d8',
-    accentHex: '#f6f1e8',
-    innerHex: '#d2c7b4',
-    cssBorder: '#e5ddd0',
-    roughness: 0.5,
+    baseHex: '#f2f4f7',
+    accentHex: '#fafbfd',
+    innerHex: '#d8dde3',
+    cssBorder: '#e8ecf0',
+    roughness: 0.35,
   },
 }
 
@@ -142,8 +144,8 @@ export function renderBackplateCanvas(
       Math.max(width, height) * 0.72,
     )
     diffuse.addColorStop(0, `rgba(255, 224, 130, ${clamp(0.22 * lighting.scatterStrength, 0, 0.34)})`)
-    diffuse.addColorStop(0.55, 'rgba(255, 196, 92, 0.05)')
-    diffuse.addColorStop(1, 'rgba(8, 4, 16, 0.32)')
+    diffuse.addColorStop(0.62, 'rgba(255, 196, 92, 0.04)')
+    diffuse.addColorStop(1, 'rgba(8, 4, 16, 0.14)')
     ctx.fillStyle = diffuse
     ctx.fillRect(0, 0, width, height)
     ctx.restore()
@@ -914,12 +916,12 @@ export async function composeLampFrontCanvas(
       ctx.drawImage(layerCanvas, 0, 0)
     }
 
-    // 边缘微弱暖/冷逆光光晕
+    // 边缘微弱暖/冷逆光光晕（克制叠加，避免多层 screen 累积导致中景过曝泛白）
     if (lighting.rimLightIntensity > 0.08) {
       ctx.save()
       ctx.globalCompositeOperation = 'screen'
-      ctx.globalAlpha = 0.18 * clamp(lighting.rimLightIntensity, 0, 1.3)
-      ctx.filter = `blur(${Math.max(2, Math.round(Math.min(width, height) * 0.01))}px)`
+      ctx.globalAlpha = 0.055 * clamp(lighting.rimLightIntensity, 0, 1.2)
+      ctx.filter = `blur(${Math.max(2, Math.round(Math.min(width, height) * 0.008))}px)`
       ctx.drawImage(layerCanvas, 0, 0)
       ctx.filter = 'none'
       ctx.restore()
@@ -949,20 +951,180 @@ export async function composeLampFrontCanvas(
     ctx.restore()
   }
 
-  // 5. 灯箱深框内沿立体暗角（强化凹陷精装框体感）
+  // 5. 极轻微的灯箱内沿压暗（3D 场景已有实体深框，仅保留微弱暗角避免四角发黑）
   const vig = ctx.createRadialGradient(
     width * 0.5,
     height * 0.5,
-    Math.min(width, height) * 0.36,
+    Math.min(width, height) * 0.48,
     width * 0.5,
     height * 0.5,
-    Math.max(width, height) * 0.72,
+    Math.max(width, height) * 0.78,
   )
   vig.addColorStop(0, 'rgba(0, 0, 0, 0)')
-  vig.addColorStop(1, 'rgba(8, 4, 5, 0.42)')
+  vig.addColorStop(1, 'rgba(8, 4, 5, 0.1)')
   ctx.fillStyle = vig
   ctx.fillRect(0, 0, width, height)
 
+  return canvas
+}
+
+/**
+ * 渲染四面灯笼单个贴纸面（单层统一中国红剪纸贴于透光宣纸灯壁之上）。
+ *
+ * 物理光学模型：
+ * 1. 内层宣纸灯壁：由内部灯泡 `glowColor` 与 `glowIntensity` 照亮，呈现中心亮、四周木框边缘略微柔暗的真实宫灯晕散；
+ * 2. 外层单层剪纸：统一采用中国红宣纸（`paperRedHex`），透光区直接呈现内部发光色彩，红纸实体区根据内部光色与亮度
+ *    计算红纸背光透射 + 宣纸纤维肌理 + 切口微暖溢光，在任意发光色与亮度下都保持自然醇正的剪纸红质感。
+ */
+export async function renderLanternPanelCanvas(
+  maskSource: string | HTMLCanvasElement,
+  lantern: Pick<LanternConfig, 'glowColor' | 'glowIntensity' | 'paperRedHex' | 'paperFiberStrength'>,
+  width = 480,
+  height = 720,
+  ambientScale = 1.0,
+): Promise<HTMLCanvasElement> {
+  const { canvas, ctx } = makeOffscreenCanvas(width, height)
+
+  // 1. 采样掩码（保持原图比例居中或贴合铺满，保留亚像素抗锯齿覆盖率）
+  const mCanvas = makeOffscreenCanvas(width, height)
+  mCanvas.ctx.fillStyle = '#000000'
+  mCanvas.ctx.fillRect(0, 0, width, height)
+  mCanvas.ctx.imageSmoothingEnabled = true
+  mCanvas.ctx.imageSmoothingQuality = 'high'
+  if (typeof maskSource === 'string') {
+    const img = await loadHtmlImage(maskSource)
+    // 智能等比适配：保持剪纸主体完整不畸变，四周补齐细红边使其稳固贴合灯框
+    const srcW = Math.max(1, img.naturalWidth || img.width || width)
+    const srcH = Math.max(1, img.naturalHeight || img.height || height)
+    const srcRatio = srcW / srcH
+    const dstRatio = width / height
+    if (Math.abs(srcRatio - dstRatio) < 0.14) {
+      mCanvas.ctx.drawImage(img, 0, 0, width, height)
+    } else {
+      // 四边保留均匀红框，内部等比居中铺设剪纸
+      const border = Math.round(Math.min(width, height) * 0.042)
+      mCanvas.ctx.fillStyle = '#ffffff'
+      mCanvas.ctx.fillRect(0, 0, width, border)
+      mCanvas.ctx.fillRect(0, height - border, width, border)
+      mCanvas.ctx.fillRect(0, 0, border, height)
+      mCanvas.ctx.fillRect(width - border, 0, border, height)
+
+      const innerW = width - border * 2
+      const innerH = height - border * 2
+      let drawW = innerW
+      let drawH = innerH
+      if (srcRatio > innerW / innerH) {
+        drawH = Math.round(innerW / srcRatio)
+      } else {
+        drawW = Math.round(innerH * srcRatio)
+      }
+      const dx = Math.round((width - drawW) / 2)
+      const dy = Math.round((height - drawH) / 2)
+      mCanvas.ctx.drawImage(img, dx, dy, drawW, drawH)
+    }
+  } else {
+    mCanvas.ctx.drawImage(maskSource, 0, 0, width, height)
+  }
+
+  const maskData = mCanvas.ctx.getImageData(0, 0, width, height).data
+  const fiberCanvas = getSpecialtyPaperFiberCanvas()
+  const fSize = fiberCanvas.width
+  const fiberData = fiberCanvas.getContext('2d')!.getImageData(0, 0, fSize, fSize).data
+
+  const [gr, gg, gb] = hexToRgb(lantern.glowColor || '#ffbd6b')
+  const [redR, redG, redB] = hexToRgb(lantern.paperRedHex || LANTERN_PAPER_RED_HEX)
+  const intensity = clamp(lantern.glowIntensity * ambientScale, 0.15, 2.2)
+  const fiberAmt = clamp(lantern.paperFiberStrength ?? 0.72, 0, 1) * 0.18
+
+  // 构建亚像素覆盖率矩阵（0 = 镂空透光，1 = 红纸实体）
+  const totalPx = width * height
+  const cov = new Float32Array(totalPx)
+  for (let i = 0; i < totalPx; i++) {
+    const p4 = i * 4
+    cov[i] = (maskData[p4] / 255) * (maskData[p4 + 3] / 255)
+  }
+
+  const out = ctx.createImageData(width, height)
+  const outPx = out.data
+
+  // 内部灯芯中心在面板略偏中上位置，产生自然宫灯中心柔亮、四角温润过渡
+  const cx = width * 0.5
+  const cy = height * 0.46
+  const invRx = 1 / (width * 0.66)
+  const invRy = 1 / (height * 0.62)
+
+  for (let y = 0; y < height; y++) {
+    const fy = y % fSize
+    const dy = (y - cy) * invRy
+    const dy2 = dy * dy
+    // 木框上下边缘内凹微暗角
+    const edgeV = Math.min(y / (height * 0.09), (height - 1 - y) / (height * 0.09), 1)
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x
+      const p4 = i * 4
+      const dx = (x - cx) * invRx
+      const distSq = dx * dx + dy2
+      const edgeH = Math.min(x / (width * 0.09), (width - 1 - x) / (width * 0.09), 1)
+      const frameAO = 0.78 + 0.22 * clamp(Math.min(edgeH, edgeV), 0, 1)
+
+      // 内层灯芯径向光衰减（中心微炽白 + 边缘饱和灯色）
+      const radial = Math.exp(-distSq * 0.62)
+      const coreLift = Math.pow(radial, 2.1) * clamp(intensity * 0.36, 0, 0.55)
+      const lightEnergy = (0.52 + 0.56 * radial) * intensity * frameAO
+
+      const fIdx = (fy * fSize + (x % fSize)) * 4
+      const fiberNorm = (fiberData[fIdx] - 128) / 128
+      const diffuserFiber = 1 + fiberNorm * fiberAmt * 0.62
+      const paperFiber = 1 + fiberNorm * fiberAmt * 1.15
+
+      // 镂空透光处：内部宣纸散射光色
+      const diffR = clamp((lerp(gr, 255, coreLift) * lightEnergy) * diffuserFiber, 0, 255)
+      const diffG = clamp((lerp(gg, 250, coreLift * 0.92) * lightEnergy) * diffuserFiber, 0, 255)
+      const diffB = clamp((lerp(gb, 232, coreLift * 0.85) * lightEnergy) * diffuserFiber, 0, 255)
+
+      const c = cov[i]
+      if (c <= 0.006) {
+        outPx[p4] = Math.round(diffR)
+        outPx[p4 + 1] = Math.round(diffG)
+        outPx[p4 + 2] = Math.round(diffB)
+        outPx[p4 + 3] = 255
+        continue
+      }
+
+      // 连续抗锯齿切口边缘检测：给单层红纸切口叠加极细微的暖光绕射溢边
+      const nMin = Math.min(
+        x > 0 ? cov[i - 1] : 1,
+        x < width - 1 ? cov[i + 1] : 1,
+        y > 0 ? cov[i - width] : 1,
+        y < height - 1 ? cov[i + width] : 1,
+      )
+      const edgeProx = clamp(1 - nMin, 0, 1)
+
+      // 统一中国红宣纸的物理背光透射模型：
+      // 保留醇正朱砂中国红色相，同时随内部发光色与亮度自然透出暖红通透感（低亮深绛红，高亮炽艳朱红）
+      const lightLum = (gr * 0.299 + gg * 0.587 + gb * 0.114) / 255
+      const redTrans = (0.36 + 0.42 * radial) * clamp(0.42 + intensity * 0.58, 0.28, 1.55) * frameAO
+      const paperR =
+        (redR * (0.48 + 0.52 * redTrans) + (diffR / 255) * redR * 0.34 + lightLum * 12) * paperFiber
+      const paperG =
+        (redG * (0.34 + 0.48 * redTrans) + (diffG / 255) * redG * 0.32) * paperFiber
+      const paperB =
+        (redB * (0.3 + 0.42 * redTrans) + (diffB / 255) * redB * 0.28) * paperFiber
+
+      // 激光/刻刀切面边缘微暖光渗色
+      const rimMix = edgeProx * 0.22
+      const finalPaperR = clamp(lerp(paperR, Math.min(255, diffR * 0.86 + redR * 0.25), rimMix), 0, 255)
+      const finalPaperG = clamp(lerp(paperG, Math.min(255, diffG * 0.52 + redG * 0.2), rimMix), 0, 255)
+      const finalPaperB = clamp(lerp(paperB, Math.min(255, diffB * 0.38 + redB * 0.16), rimMix), 0, 255)
+
+      outPx[p4] = Math.round(lerp(diffR, finalPaperR, c))
+      outPx[p4 + 1] = Math.round(lerp(diffG, finalPaperG, c))
+      outPx[p4 + 2] = Math.round(lerp(diffB, finalPaperB, c))
+      outPx[p4 + 3] = 255
+    }
+  }
+
+  ctx.putImageData(out, 0, 0)
   return canvas
 }
 

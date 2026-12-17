@@ -7,8 +7,8 @@
  * 3. 所有实体均可序列化为 JSON，支持工程保存/恢复与单场景独立 HTML 导出。
  */
 
-/** 工作室可切换的五大视角/功能区 */
-export type StudioZone = 'overview' | 'workbench' | 'gallery' | 'animate' | 'door'
+/** 工作室可切换的视角/功能区 */
+export type StudioZone = 'overview' | 'workbench' | 'gallery' | 'animate' | 'frieze' | 'door'
 
 /** 统一输入适配器支持的格式 */
 export type PatternInputFormat = 'binary' | 'raster' | 'svg' | 'gif' | 'project'
@@ -33,6 +33,15 @@ export interface NormalizedPattern {
   /** 可选：原始 0/1 二值矩阵（行优先） */
   binaryMatrix?: number[][]
 }
+
+/** 纸雕灯形态种类：传统相框式多层纸雕灯 vs 四面中式灯笼纸雕灯（单层红纸） */
+export type LampKind = 'shadowbox' | 'lantern'
+
+/** 工作室室内实用暖光基准色（与工作台台灯灯光颜色一致） */
+export const STUDIO_INDOOR_LIGHT_COLOR = '#ffbd6b'
+
+/** 四面灯笼统一中国红剪纸色 */
+export const LANTERN_PAPER_RED_HEX = '#b81d18'
 
 /** 纸雕灯分层模式 */
 export type LampLayerMode = 'auto' | 'single' | 'depth' | 'adaptive'
@@ -115,11 +124,42 @@ export interface LampLightingConfig {
   paperTint: string
 }
 
+/** 四面灯笼单个贴纸面（仅支持单层剪纸图） */
+export interface LanternPanel {
+  id: string
+  /** 面位标签（面一 / 面二 / 面三 / 面四） */
+  label: string
+  /** 当前贴图名称 */
+  title: string
+  /** 单层二值剪纸掩码（255 = 红纸实体，0 = 镂空透光）PNG Data URL */
+  maskDataUrl: string
+  /** 可选：平滑矢量 SVG 掩码（抗锯齿高分渲染） */
+  svgDataUrl?: string
+  /** 可选：原始源图 Data URL */
+  sourceDataUrl?: string
+}
+
+/** 四面灯笼纸雕灯专属配置（单层红纸 + 可调内部发光色与亮度） */
+export interface LanternConfig {
+  /** 内部发光颜色（默认与工作室室内灯光同色 #ffbd6b） */
+  glowColor: string
+  /** 内部发光亮度系数 (0.2 ~ 2.0，默认 1.05) */
+  glowIntensity: number
+  /** 统一剪纸红纸底色（固定中国红） */
+  paperRedHex: string
+  /** 宣纸纤维肌理强度 (0 ~ 1) */
+  paperFiberStrength: number
+  /** 四面单层剪纸图（顺序：面一前 / 面二右 / 面三后 / 面四左） */
+  panels: [LanternPanel, LanternPanel, LanternPanel, LanternPanel]
+}
+
 /** 一件保存在工作台上的纸雕灯成品 */
 export interface PaperCutLamp {
   id: string
   name: string
   createdAt: number
+  /** 灯体类型：缺省兼容旧工程，默认为相框式多层纸雕灯 */
+  kind?: LampKind
   width: number
   height: number
   aspectRatio: number
@@ -135,11 +175,31 @@ export interface PaperCutLamp {
   background: LampBackgroundEffect
   foreground: LampForegroundEffect
   layers: LampPaperLayer[]
+  /** 四面灯笼专属配置（仅 kind === 'lantern' 时使用） */
+  lantern?: LanternConfig
   /** 预合成的前视图缩略图（也用于工作台 3D 展示和导出） */
   previewDataUrl?: string
   /** 标记当前分层是否使用了后端真实算法 */
   backendSplit?: boolean
   splitNote?: string
+}
+
+/** 读取灯体类型（兼容历史无 kind 字段的工程快照） */
+export function getLampKind(lamp: Pick<PaperCutLamp, 'kind'>): LampKind {
+  return lamp.kind === 'lantern' ? 'lantern' : 'shadowbox'
+}
+
+/** 创建四面灯笼默认配置（默认内部发光颜色与室内灯光一致，纸张统一中国红） */
+export function createDefaultLanternConfig(
+  panels: [LanternPanel, LanternPanel, LanternPanel, LanternPanel],
+): LanternConfig {
+  return {
+    glowColor: STUDIO_INDOOR_LIGHT_COLOR,
+    glowIntensity: 1.05,
+    paperRedHex: LANTERN_PAPER_RED_HEX,
+    paperFiberStrength: 0.72,
+    panels,
+  }
 }
 
 /** 窗花剪纸展览墙上的单件展品 */
@@ -186,6 +246,7 @@ export interface StudioTimeState {
 
 /** 可保存/导入的工作室展示工程文件格式 */
 export interface ShowcaseProjectSnapshot {
+  outdoor?: import('./outdoor/layout').Garden
   version: 2
   savedAt: number
   time: StudioTimeState

@@ -4,23 +4,30 @@
  * 参考概念版 `paper-cut-studio.offline.html` 与参考渲染图的氛围质感，
  * 以高内聚、低耦合的面向对象结构构建可交互的中式非遗工作坊：
  *
- * 空间三大核心功能区 + 预留拓展区：
+ * 工作室与庭院：
  * 1. 【纸雕灯工作台（Workbench）】：中央原木大桌，动态陈列所有已保存的纸雕灯（「做了几个就摆几个」），
  *    每盏灯按真实长宽比、相框材质与多层次光影渲染，并随 24 小时天色平滑自适应亮度；
  * 2. 【窗花剪纸展览墙（Gallery）】：右侧双软木展板 + 黄铜轨道射灯，每件作品框体严格按原图比例自适应，
  *    射灯照度昼夜平稳充足且严格收敛于展墙，绝不破坏纸雕灯的黑夜光影氛围；
  * 3. 【剪纸动起来展板（Animate）】：左侧后墙中式素绫动态展板，自适应排版展示所有 `.gif` 动态剪纸，
  *    通过 `GifFramePlayer` 在 3D 空间内实时播放；
- * 4. 【门外空间入口（Door）】：后墙右侧实木门与黄铜壁灯，点击触发预留扩展钩子，供后续开发门外空间。
+ * 4. 【门外空间入口（Door）】：后墙右侧实木门与黄铜壁灯，点击切换为第三人称庭院漫游。
  */
 
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
-import { BACK_Z, DOOR, StudioCourtyard, WINDOW } from './StudioCourtyard'
+import { CourtyardWorld } from '../outdoor/CourtyardWorld'
+import type { PickTarget } from '../outdoor/layout'
+import { BACK_Z, DOOR, FACADE_Z, WALL_DEPTH, WINDOW } from './StudioCourtyard'
 import { contactMap, createShadeFabric, metalReflections, timberUVs } from './StudioSurfaces'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { createStudioFrieze } from '../graphics/StudioFrieze'
 import { GifFramePlayer } from '../graphics/GifFramePlayer'
-import { composeLampFrontCanvas, FRAME_FINISH_PALETTE } from '../graphics/LampCompositor'
+import {
+  composeLampFrontCanvas,
+  renderLanternPanelCanvas,
+} from '../graphics/LampCompositor'
+import { buildLanternMesh, createLampFrameMaterials } from '../graphics/LanternMeshBuilder'
 import { renderPaperCutMotifDataUrl } from '../graphics/PaperCutPresets'
 import {
   createCorkTextures,
@@ -36,11 +43,13 @@ import {
   createWoodTextures,
 } from '../graphics/ProceduralTextures'
 import { loadHtmlImage } from '../input/PatternInputAdapter'
-import type {
-  AnimatedCutItem,
-  ExhibitionArtwork,
-  PaperCutLamp,
-  StudioZone,
+import {
+  getLampKind,
+  STUDIO_INDOOR_LIGHT_COLOR,
+  type AnimatedCutItem,
+  type ExhibitionArtwork,
+  type PaperCutLamp,
+  type StudioZone,
 } from '../types'
 import { evaluateStudioLighting, type LightingSnapshot } from './DayNightController'
 
@@ -48,6 +57,8 @@ export interface StudioEngineCallbacks {
   onZoneFocus?: (zone: StudioZone) => void
   onLampClick?: (lampId: string) => void
   onExhibitionClick?: (exhibitionId: string) => void
+  onGardenPick?: (pick:PickTarget)=>void
+  onGardenMessage?: (message:string)=>void
   onDoorClick?: () => void
   onTimeAutoAdvance?: (nextMinutes: number) => void
   onReady?: () => void
@@ -61,8 +72,8 @@ interface CameraPreset {
 interface PlacedLampRuntime {
   id: string
   group: THREE.Group
-  frontMat: THREE.MeshStandardMaterial
-  pointLight: THREE.PointLight
+  frontMats: THREE.MeshBasicMaterial[]
+  spillLight: THREE.SpotLight | THREE.PointLight
   baseLightIntensity: number
   phase: number
 }
@@ -70,15 +81,6 @@ interface PlacedLampRuntime {
 interface AnimatedTileRuntime {
   player: GifFramePlayer
   texture: THREE.CanvasTexture
-}
-
-/** 工作室五大视角预设 */
-const CAMERA_PRESETS: Record<StudioZone, CameraPreset> = {
-  overview: { pos: new THREE.Vector3(-0.56, 1.56, 3.74), target: new THREE.Vector3(0.2, 1.38, -1.65) },
-  workbench: { pos: new THREE.Vector3(-0.74, 1.44, 1.24), target: new THREE.Vector3(-0.62, 0.92, -0.35) },
-  gallery: { pos: new THREE.Vector3(0.88, 1.66, 0.45), target: new THREE.Vector3(3.75, 1.66, -0.15) },
-  animate: { pos: new THREE.Vector3(-1.32, 1.66, -0.58), target: new THREE.Vector3(-3.75, 1.66, -1.18) },
-  door: { pos: new THREE.Vector3(1.55, 1.48, -0.15), target: new THREE.Vector3(2.02, 1.32, -2.55) },
 }
 
 const ROOM_W = 7.6
@@ -95,6 +97,20 @@ const WIN_W = WIN_X1 - WIN_X0
 const WIN_H = WIN_Y1 - WIN_Y0
 const WIN_CX = (WIN_X0 + WIN_X1) / 2
 const WIN_CY = (WIN_Y0 + WIN_Y1) / 2
+const FRIEZE_WIDTH = 5.6
+
+/** 工作室视角预设 */
+const CAMERA_PRESETS: Record<StudioZone, CameraPreset> = {
+  overview: { pos: new THREE.Vector3(-0.56, 1.56, 3.74), target: new THREE.Vector3(0.2, 1.38, -1.65) },
+  workbench: { pos: new THREE.Vector3(-0.74, 1.44, 1.24), target: new THREE.Vector3(-0.62, 0.92, -0.35) },
+  gallery: { pos: new THREE.Vector3(0.88, 1.66, 0.45), target: new THREE.Vector3(3.75, 1.66, -0.15) },
+  animate: { pos: new THREE.Vector3(-1.32, 1.66, -0.58), target: new THREE.Vector3(-3.75, 1.66, -1.18) },
+  frieze: {
+    pos: new THREE.Vector3(WIN_CX, 1.61, FRONT_Z - 4.12),
+    target: new THREE.Vector3(WIN_CX, WIN_CY, FRONT_Z - 0.04),
+  },
+  door: { pos: new THREE.Vector3(1.55, 1.48, -0.15), target: new THREE.Vector3(2.02, 1.32, -2.55) },
+}
 
 export class StudioSceneEngine {
   private readonly container: HTMLElement
@@ -129,7 +145,7 @@ export class StudioSceneEngine {
   private sconceLight!: THREE.SpotLight
   private sconceBulbMat!: THREE.MeshStandardMaterial
   private gallerySpotLights: THREE.SpotLight[] = []
-  private readonly courtyard = new StudioCourtyard()
+  readonly courtyard: CourtyardWorld
   private windowGlassMat!: THREE.MeshBasicMaterial
   private dustMat!: THREE.PointsMaterial
   private dustGeo!: THREE.BufferGeometry
@@ -187,7 +203,11 @@ export class StudioSceneEngine {
     container.appendChild(this.renderer.domElement)
 
     this.scene = new THREE.Scene()
-    this.scene.background = new THREE.Color(0x334257)
+    this.courtyard = new CourtyardWorld(
+      this.renderer.domElement,
+      (pick) => callbacks.onGardenPick?.(pick),
+      (msg) => callbacks.onGardenMessage?.(msg),
+    )
     this.scene.fog = new THREE.FogExp2(0x261b14, 0.02)
 
     const w = container.clientWidth || window.innerWidth
@@ -238,7 +258,7 @@ export class StudioSceneEngine {
 
     // 搭设中式工作坊全套建筑与陈设
     this.buildRoomShell()
-    this.buildLatticeWindowAndBambooCourtyard()
+    this.buildLatticeWindow()
     this.buildWoodenDoorAndSconce()
     this.buildWorkbenchAndCraftProps()
     this.buildLeftShelfAndAnimatedBoard()
@@ -258,7 +278,7 @@ export class StudioSceneEngine {
     this.resizeObserver.observe(container)
 
     // 首帧渲染完成即通知就绪
-    this.renderer.render(this.scene, this.camera)
+    this.courtyard.render(this.renderer, this.camera, this.scene)
     requestAnimationFrame(() => this.callbacks.onReady?.())
     this.animate()
   }
@@ -267,12 +287,25 @@ export class StudioSceneEngine {
    * 公开控制接口
    * ========================================================================== */
 
+  setOutdoor(active: boolean, blocked: boolean, placing: boolean): void {
+    this.controls.enabled = !active
+    if (this.courtyard.active && !active) this.focusZone('overview')
+    this.courtyard.setMode(active, blocked, placing)
+  }
+
   /** 平滑飞行切换至指定功能区视角 */
   focusZone(zone: StudioZone): void {
     const preset = CAMERA_PRESETS[zone] ?? CAMERA_PRESETS.overview
+    const endPos = preset.pos.clone()
+    if (zone === 'frieze') {
+      // Fit both ends of the scroll when the studio is in a narrow window.
+      const halfFov = THREE.MathUtils.degToRad(this.camera.fov / 2)
+      const distance = (FRIEZE_WIDTH + 0.65) / (2 * this.camera.aspect * Math.tan(halfFov))
+      endPos.z = Math.max(BACK_Z + 0.7, Math.min(endPos.z, FRONT_Z - distance))
+    }
     this.camLerp = {
       startPos: this.camera.position.clone(),
-      endPos: preset.pos.clone(),
+      endPos,
       startTarget: this.controls.target.clone(),
       endTarget: preset.target.clone(),
       t: 0,
@@ -313,16 +346,33 @@ export class StudioSceneEngine {
     this.applyLightingSnapshot(this.lastSnapshot)
   }
 
-  /** 同步工作台纸雕灯陈列（「做了几个就摆几个」，每盏真实按比例与光影建模） */
+  /** 同步工作台纸雕灯陈列（「做了几个就摆几个」，同时支持相框式多层纸雕灯与四面中式红纸雕灯笼） */
   async syncLamps(lamps: PaperCutLamp[]): Promise<void> {
     const version = ++this.lampsBuildVersion
 
-    // 预先异步合成每盏灯的光学前视图贴图
+    // 预先异步合成每盏灯的光学贴图（相框灯合成前视图，四面灯笼并行渲染四面单层红纸）
     const rendered = await Promise.all(
-      lamps.map(async (lamp) => ({
-        lamp,
-        canvas: await composeLampFrontCanvas(lamp, 420, 1.0),
-      })),
+      lamps.map(async (lamp) => {
+        if (getLampKind(lamp) === 'lantern' && lamp.lantern) {
+          const panelCanvases = (await Promise.all(
+            lamp.lantern.panels.map((p) =>
+              renderLanternPanelCanvas(
+                p.svgDataUrl ?? p.maskDataUrl,
+                lamp.lantern!,
+                360,
+                540,
+                1.0,
+              ),
+            ),
+          )) as [HTMLCanvasElement, HTMLCanvasElement, HTMLCanvasElement, HTMLCanvasElement]
+          return { lamp, kind: 'lantern' as const, panelCanvases }
+        }
+        return {
+          lamp,
+          kind: 'shadowbox' as const,
+          canvas: await composeLampFrontCanvas(lamp, 512, 1.0),
+        }
+      }),
     )
 
     if (this.disposed || version !== this.lampsBuildVersion) return
@@ -334,24 +384,70 @@ export class StudioSceneEngine {
     const count = rendered.length
     if (count === 0) return
 
-    // 在工作台上优雅排布 1 ~ N 盏纸雕灯（避开右侧台灯，错落有致）
+    // 在工作台上优雅排布 1 ~ N 盏纸雕灯（避开右侧台灯与中央切割垫，错落有致）
     const slotPresets: Array<{ x: number; z: number; rotY: number }> = [
-      { x: -0.9, z: 0.04, rotY: 0.24 },
-      { x: -0.45, z: -0.22, rotY: 0.08 },
-      { x: 0.08, z: -0.24, rotY: -0.06 },
-      { x: -0.96, z: -0.25, rotY: 0.34 },
+      { x: -0.92, z: 0.02, rotY: 0.48 },
+      { x: -0.42, z: -0.24, rotY: 0.1 },
+      { x: 0.12, z: -0.25, rotY: -0.08 },
+      { x: -0.96, z: -0.28, rotY: 0.34 },
       { x: 0.48, z: -0.22, rotY: -0.22 },
-      { x: -0.24, z: 0.16, rotY: 0.05 },
+      { x: -0.24, z: 0.16, rotY: 0.08 },
     ]
 
-    rendered.forEach(({ lamp, canvas }, idx) => {
+    rendered.forEach((entry, idx) => {
+      const { lamp } = entry
       const slot =
         slotPresets[idx] ?? {
-          x: -0.95 + ((idx % 5) * 0.44),
+          x: -0.95 + (idx % 5) * 0.44,
           z: -0.26 + Math.floor(idx / 5) * 0.24,
           rotY: (idx % 2 === 0 ? 1 : -1) * 0.14,
         }
 
+      if (entry.kind === 'lantern' && lamp.lantern) {
+        const lanternCfg = lamp.lantern
+        const panelW = count > 3 ? 0.155 : 0.185
+        const panelH = panelW * 1.5
+        const built = buildLanternMesh({
+          panelCanvases: entry.panelCanvases,
+          frameColor: lamp.frameColor,
+          lantern: lanternCfg,
+          panelWidth: panelW,
+          panelHeight: panelH,
+          castShadow: true,
+          emissiveScale: this.lastSnapshot.lampEmissiveScale,
+          userData: { hotspot: 'workbench', lampId: lamp.id },
+        })
+
+        this.tabletopAO.shade(slot.x, -slot.z, panelW + 0.04, panelW + 0.04, 0.026, 0.91)
+        const lampGroup = built.group
+        lampGroup.position.set(slot.x, TABLE_Y, slot.z)
+        lampGroup.rotation.y = slot.rotY
+
+        // 360° 向四周柔和洒出的灯笼暖光（默认与室内灯光同色，随用户调节发光颜色与亮度实时变化）
+        const baseIntensity =
+          (count > 2 ? 0.58 : 0.85) * Math.max(0.2, Math.min(2.0, lanternCfg.glowIntensity))
+        const glowLight = new THREE.PointLight(
+          new THREE.Color(lanternCfg.glowColor || STUDIO_INDOOR_LIGHT_COLOR),
+          baseIntensity * this.lastSnapshot.lampAdaptiveIntensity,
+          2.35,
+          1.7,
+        )
+        glowLight.position.set(0, built.totalHeight * 0.5, 0)
+        lampGroup.add(glowLight)
+
+        this.placedLampsGroup.add(lampGroup)
+        this.placedLamps.push({
+          id: lamp.id,
+          group: lampGroup,
+          frontMats: [...built.panelMats, ...built.fretGlowMats],
+          spillLight: glowLight,
+          baseLightIntensity: baseIntensity,
+          phase: idx * 1.9,
+        })
+        return
+      }
+
+      const canvas = entry.canvas
       const ratio = Math.max(0.5, Math.min(2.0, lamp.aspectRatio || 1))
       const maxDim = count > 3 ? 0.31 : 0.37
       const w = ratio >= 1 ? maxDim : maxDim * ratio
@@ -366,34 +462,29 @@ export class StudioSceneEngine {
       lampGroup.userData.hotspot = 'workbench'
       lampGroup.userData.lampId = lamp.id
 
-      const finish = FRAME_FINISH_PALETTE[lamp.frameColor]
-      const frameMat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(finish.baseHex),
-        roughness: finish.roughness,
-        metalness: lamp.frameColor === 'obsidian' ? 0.12 : 0.05,
-      })
+      const { outerMat: frameMat, trimMat: frameTrimMat } = createLampFrameMaterials(
+        lamp.frameColor,
+        200 + idx,
+      )
 
       // 底座小木脚 + 四周自适应比例灯框 + 背壳
       const cy = h / 2 + bar + 0.008
-      this.addBox(lampGroup, w + bar * 2 + 0.016, 0.014, d + 0.02, frameMat, 0, 0.007, 0)
+      this.addBox(lampGroup, w + bar * 2 + 0.016, 0.014, d + 0.02, frameTrimMat, 0, 0.007, 0)
       this.addBox(lampGroup, w + bar * 2, bar, d, frameMat, 0, cy + h / 2 + bar / 2, 0)
       this.addBox(lampGroup, w + bar * 2, bar, d, frameMat, 0, cy - h / 2 - bar / 2, 0)
       this.addBox(lampGroup, bar, h, d, frameMat, -w / 2 - bar / 2, cy, 0)
       this.addBox(lampGroup, bar, h, d, frameMat, w / 2 + bar / 2, cy, 0)
       this.addBox(lampGroup, w + bar * 1.4, h + bar * 1.4, 0.012, frameMat, 0, cy, -d / 2 + 0.006)
 
-      // 正面发光纸雕画面
+      // 正面发光纸雕画面（使用 MeshBasicMaterial 与单独预览引擎一致，避免被自身溢光及环境光重复叠加导致过曝）
       const tex = new THREE.CanvasTexture(canvas)
       tex.colorSpace = THREE.SRGBColorSpace
       tex.anisotropy = 8
       tex.needsUpdate = true
 
-      const frontMat = new THREE.MeshStandardMaterial({
+      const frontMat = new THREE.MeshBasicMaterial({
         map: tex,
-        emissive: new THREE.Color('#ffffff'),
-        emissiveMap: tex,
-        emissiveIntensity: 1.2 * this.lastSnapshot.lampEmissiveScale,
-        roughness: 0.62,
+        color: new THREE.Color().setScalar(this.lastSnapshot.lampEmissiveScale),
       })
       const frontPlane = new THREE.Mesh(new THREE.PlaneGeometry(w, h), frontMat)
       frontPlane.position.set(0, cy, d / 2 - 0.014)
@@ -401,27 +492,34 @@ export class StudioSceneEngine {
       frontPlane.userData.lampId = lamp.id
       lampGroup.add(frontPlane)
 
-      // 内部暖色散射点光源（投射在工作台木面与周边剪纸上）
+      // 向前柔和溢出的暖色散射聚光（仅照亮前方工作台木面与周边剪纸，避免反向直射灯箱画面或烤白桌底）
       const lightColor =
         lamp.lighting.areaStyle === 'solid'
           ? lamp.lighting.areaColor
-          : lamp.lighting.areaGradientBottom
-      const baseIntensity = (count > 2 ? 0.85 : 1.35) * Math.max(0.45, lamp.lighting.areaIntensity)
-      const pt = new THREE.PointLight(
+          : lamp.lighting.areaStyle === 'gradient'
+            ? lamp.lighting.areaGradientBottom
+            : lamp.lighting.areaBandColors[2]
+      const baseIntensity =
+        (count > 2 ? 0.55 : 0.82) * Math.max(0.45, Math.min(1.35, lamp.lighting.areaIntensity))
+      const spill = new THREE.SpotLight(
         new THREE.Color(lightColor),
         baseIntensity * this.lastSnapshot.lampAdaptiveIntensity,
-        2.5,
-        1.75,
+        2.3,
+        Math.PI * 0.44,
+        0.92,
+        1.8,
       )
-      pt.position.set(0, cy, d / 2 + 0.07)
-      lampGroup.add(pt)
+      spill.position.set(0, cy, d / 2 + 0.025)
+      spill.target.position.set(0, -0.06, d / 2 + 0.58)
+      lampGroup.add(spill)
+      lampGroup.add(spill.target)
 
       this.placedLampsGroup.add(lampGroup)
       this.placedLamps.push({
         id: lamp.id,
         group: lampGroup,
-        frontMat,
-        pointLight: pt,
+        frontMats: [frontMat],
+        spillLight: spill,
         baseLightIntensity: baseIntensity,
         phase: idx * 1.9,
       })
@@ -533,7 +631,7 @@ export class StudioSceneEngine {
 
   /** 截取当前工作室全画幅高清 PNG */
   captureScreenshot(): string {
-    this.renderer.render(this.scene, this.camera)
+    this.courtyard.render(this.renderer, this.camera, this.scene)
     return this.renderer.domElement.toDataURL('image/png')
   }
 
@@ -688,6 +786,7 @@ export class StudioSceneEngine {
     frontWall.rotation.y = Math.PI
     frontWall.position.set(0, ROOM_H / 2, FRONT_Z)
     this.roomGroup.add(frontWall)
+    this.buildWallFrieze(frontWall)
 
     // A single plaster shell prevents light leaking through seams at the jambs.
     const backAO = contactMap(ROOM_W, ROOM_H)
@@ -713,13 +812,13 @@ export class StudioSceneEngine {
     opening.lineTo(WIN_X1, WIN_Y0)
     opening.closePath()
     outline.holes.push(opening)
-    const shell = new THREE.ExtrudeGeometry(outline, { depth: 0.22, bevelEnabled: false })
+    const shell = new THREE.ExtrudeGeometry(outline, { depth: WALL_DEPTH, bevelEnabled: false })
     const uv = shell.getAttribute('uv')
     for (let i = 0; i < uv.count; i++) {
       uv.setXY(i, uv.getX(i) / ROOM_W, uv.getY(i) / ROOM_H)
     }
     const rear = new THREE.Mesh(shell, wallMat)
-    rear.position.z = BACK_Z - 0.22
+    rear.position.z = FACADE_Z
     rear.castShadow = true
     backAO.apply(rear, 0, -ROOM_H / 2)
     this.roomGroup.add(rear)
@@ -733,7 +832,52 @@ export class StudioSceneEngine {
     this.addBox(this.roomGroup, 0.03, BASE_H, ROOM_D, this.darkWalnutMat, RIGHT_X - 0.015, BASE_H / 2, midZ, false, true)
   }
 
-  private buildLatticeWindowAndBambooCourtyard(): void {
+  /** 窗对面的横幅固定在室内墙上，院内透窗时直接渲染同一个物件。 */
+  private buildWallFrieze(wall: THREE.Mesh): void {
+    const mount = new THREE.Group()
+    mount.name = '喜上眉梢'
+    const width = FRIEZE_WIDTH
+    const height = width / 4
+    // The wall faces -Z, so its local horizontal axis points toward -X.
+    mount.position.set(-WIN_CX, WIN_CY - ROOM_H / 2, 0.018)
+    wall.add(mount)
+
+    const ao = contactMap(ROOM_W, ROOM_H)
+    ao.edges()
+    ao.shade(mount.position.x, mount.position.y - 0.025, width + 0.22, height + 0.16, 0.042, 0.48)
+    ao.apply(wall)
+
+    const fiber = new THREE.CanvasTexture(getSpecialtyPaperFiberCanvas())
+    fiber.wrapS = fiber.wrapT = THREE.RepeatWrapping
+    fiber.repeat.set(12, 3)
+    const paper = new THREE.MeshStandardMaterial({
+      color: 0xffefd2, roughness: 0.97, bumpMap: fiber, bumpScale: 0.0006,
+    })
+    this.addBox(mount, width + 0.2, height + 0.16, 0.022, paper, 0, 0, 0, false)
+    const art = new THREE.CanvasTexture(createStudioFrieze())
+    art.colorSpace = THREE.SRGBColorSpace
+    art.anisotropy = 8
+    const cut = new THREE.Mesh(
+      new THREE.PlaneGeometry(width, height),
+      new THREE.MeshStandardMaterial({
+        map: art, alphaTest: 0.45, alphaToCoverage: true,
+        roughness: 0.92, bumpMap: fiber, bumpScale: 0.0008,
+      }),
+    )
+    cut.position.z = 0.015
+    mount.add(cut)
+
+    for (const sign of [-1, 1]) {
+      const y = sign * (height / 2 + 0.1)
+      const x = sign * (width / 2 + 0.12)
+      this.addBox(mount, width + 0.29, 0.05, 0.054, this.darkWalnutMat, 0, y, 0)
+      this.addBox(mount, 0.05, height + 0.16, 0.054, this.darkWalnutMat, x, 0, 0)
+      this.addBox(mount, width + 0.18, 0.009, 0.01, this.brassMat, 0, y - sign * 0.029, 0.014, false)
+      this.addBox(mount, 0.009, height + 0.15, 0.01, this.brassMat, x - sign * 0.029, 0, 0.014, false)
+    }
+  }
+
+  private buildLatticeWindow(): void {
     const windowGroup = new THREE.Group()
     this.roomGroup.add(windowGroup)
 
@@ -781,6 +925,7 @@ export class StudioSceneEngine {
     // 柔和窗玻璃柔光层
     this.windowGlassMat = new THREE.MeshBasicMaterial({
       map: createWindowGlazeTexture(),
+      side: THREE.DoubleSide,
       color: 0xffffff,
       transparent: true,
       toneMapped: false,
@@ -790,8 +935,6 @@ export class StudioSceneEngine {
     const windowGlass = new THREE.Mesh(new THREE.PlaneGeometry(WIN_W, WIN_H), this.windowGlassMat)
     windowGlass.position.set(WIN_CX, WIN_CY, BACK_Z - 0.115)
     this.roomGroup.add(windowGlass)
-
-    this.scene.add(this.courtyard)
   }
 
   private buildWoodenDoorAndSconce(): void {
@@ -1120,7 +1263,14 @@ export class StudioSceneEngine {
     bulb.position.set(-0.15, 0.37, 0)
     deskLampGroup.add(bulb)
 
-    this.deskSpot = new THREE.SpotLight(0xffbd6b, 2.0, 3.1, Math.PI * 0.36, 0.72, 1.5)
+    this.deskSpot = new THREE.SpotLight(
+      new THREE.Color(STUDIO_INDOOR_LIGHT_COLOR),
+      2.0,
+      3.1,
+      Math.PI * 0.36,
+      0.72,
+      1.5,
+    )
     this.deskSpot.position.set(-0.15, 0.36, 0)
     this.deskSpot.target.position.set(-0.28, 0, 0.08)
     deskLampGroup.add(this.deskSpot)
@@ -1611,7 +1761,7 @@ export class StudioSceneEngine {
     this.brassMat.envMapIntensity = 0.84 + 0.24 * (1 - s.nightFactor)
     this.courtyard.updateLight(s)
     this.windowGlassMat.color.copy(s.windowGlassTint)
-    this.windowGlassMat.opacity = s.windowGlassOpacity
+    this.windowGlassMat.opacity = s.windowGlassOpacity * 0.65
     this.dustMat.opacity = s.dustOpacity
 
     this.deskSpot.intensity = 1.05 * s.practicalLampBoost
@@ -1623,7 +1773,9 @@ export class StudioSceneEngine {
       sp.intensity = s.gallerySpotIntensity
     }
     for (const lamp of this.placedLamps) {
-      lamp.frontMat.emissiveIntensity = 1.18 * s.lampEmissiveScale
+      for (const mat of lamp.frontMats) {
+        mat.color.setScalar(s.lampEmissiveScale)
+      }
     }
 
     this.renderer.toneMappingExposure = s.exposure
@@ -1634,10 +1786,12 @@ export class StudioSceneEngine {
    * ========================================================================== */
 
   private onPointerDown = (e: PointerEvent): void => {
+    if (this.courtyard.active) return
     this.pointerDown.set(e.clientX, e.clientY)
   }
 
   private onPointerUp = (e: PointerEvent): void => {
+    if (this.courtyard.active) return
     const dist = Math.hypot(e.clientX - this.pointerDown.x, e.clientY - this.pointerDown.y)
     if (dist > 6) return // 忽略拖拽旋转操作
 
@@ -1733,6 +1887,12 @@ export class StudioSceneEngine {
       }
     }
 
+    this.courtyard.update(dt, t, this.camera)
+    if (this.courtyard.active) {
+      this.courtyard.render(this.renderer, this.camera, this.scene)
+      return
+    }
+
     // 相机平滑过渡
     if (this.camLerp) {
       this.camLerp.t = Math.min(1, this.camLerp.t + dt * 1.5)
@@ -1745,12 +1905,9 @@ export class StudioSceneEngine {
     // 工作台纸雕灯自然暖光微呼吸（随昼夜自适应强度平滑变化）
     for (const lamp of this.placedLamps) {
       const flicker = 0.99 + 0.01 * Math.sin(t * 1.65 + lamp.phase)
-      lamp.pointLight.intensity =
+      lamp.spillLight.intensity =
         lamp.baseLightIntensity * this.lastSnapshot.lampAdaptiveIntensity * flicker
     }
-
-    // 窗外竹林微风摇曳
-    this.courtyard.sway(t)
 
     // 漂浮金色光尘
     const posAttr = this.dustGeo.getAttribute('position') as THREE.BufferAttribute
@@ -1773,7 +1930,7 @@ export class StudioSceneEngine {
     this.camera.position.y = THREE.MathUtils.clamp(this.camera.position.y, 0.45, ROOM_H - 0.36)
     this.camera.position.z = THREE.MathUtils.clamp(this.camera.position.z, BACK_Z + 0.35, FRONT_Z - 0.35)
 
-    this.renderer.render(this.scene, this.camera)
+    this.courtyard.render(this.renderer, this.camera, this.scene)
   }
 
   private clearObject3D(group: THREE.Object3D): void {
@@ -1811,6 +1968,7 @@ export class StudioSceneEngine {
     this.dustGeo.dispose()
     this.dustMat.map?.dispose()
     this.dustMat.dispose()
+    this.courtyard.dispose()
     this.sunLight.shadow.dispose()
     this.clock.dispose()
     this.brassMat.envMap?.dispose()

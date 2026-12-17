@@ -2,7 +2,7 @@
  * 剪纸工作室顶部与右下角暖色毛玻璃 HUD（StudioHud）。
  *
  * 视觉风格延续 `paper-cut-studio.offline.html` 与设计效果图：
- * - 左上角：品牌标题 + 五大功能区药丸导航（全景 / 纸雕灯工作台 / 窗花剪纸展览墙 / 剪纸动起来 / 门外）；
+ * - 左上角：品牌标题 + 功能区导航（全景 / 纸雕灯工作台 / 窗花剪纸展览墙 / 剪纸动起来 / 后墙长卷 / 门外）；
  * - 右上角：可开关的 24 小时「时间」控制条（总开关 + 自动流动播放/暂停 + 日月渐变滑块）+ 工程存取、截图相机、HTML 导出、全屏切换；
  * - 右下角：作品计数概览卡片与「做个纸雕灯」主按钮。
  */
@@ -35,11 +35,13 @@ const NAV_ITEMS: Array<{ id: StudioZone; label: string }> = [
   { id: 'workbench', label: '纸雕灯工作台' },
   { id: 'gallery', label: '窗花剪纸展览墙' },
   { id: 'animate', label: '剪纸动起来' },
+  { id: 'frieze', label: '后墙长卷' },
   { id: 'door', label: '门外' },
 ]
 
 export function StudioHud({ onSelectZone, onCaptureScreenshot, onExportSubsceneHtml }: Props) {
   const activeZone = useShowcaseStore((s) => s.activeZone)
+  const outside = activeZone === 'door'
   const time = useShowcaseStore((s) => s.time)
   const lamps = useShowcaseStore((s) => s.lamps)
   const exhibitions = useShowcaseStore((s) => s.exhibitions)
@@ -104,29 +106,38 @@ export function StudioHud({ onSelectZone, onCaptureScreenshot, onExportSubsceneH
         <div className="pointer-events-none flex flex-col gap-2">
           <div className="flex items-baseline gap-2.5 pl-1 drop-shadow-[0_2px_10px_rgba(0,0,0,0.6)]">
             <h2 className="font-serif-cn m-0 text-lg font-semibold tracking-[0.18em] text-[#faf2e8]">
-              剪纸工作室
+              {outside ? '剪纸庭院' : '剪纸工作室'}
             </h2>
             <span className="text-sm font-light text-[#ffe8ce]/40">|</span>
             <span className="text-xs tracking-[0.08em] text-[#f6e8d6]/80">结果展示</span>
           </div>
 
           <div className="pointer-events-auto inline-flex flex-wrap items-center gap-0.5 rounded-full border border-[#ffe0c0]/15 bg-[#18120f]/75 p-1 shadow-[0_8px_26px_rgba(0,0,0,0.36)] backdrop-blur-md">
-            {NAV_ITEMS.map((item) => {
-              const active = activeZone === item.id
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => onSelectZone(item.id)}
-                  className={`rounded-full px-3 py-1.5 text-xs transition ${
-                    active
-                      ? 'bg-gradient-to-b from-[#df3f38] to-[#c22c26] font-medium text-white shadow-[0_2px_10px_rgba(208,52,45,0.45)]'
-                      : 'text-[#f0e0cc]/75 hover:bg-[#ffe6c8]/10 hover:text-[#faf2e8]'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              )
-            })}
+            {outside ? (
+              <button
+                onClick={() => onSelectZone('overview')}
+                className="rounded-full px-3 py-1.5 text-xs text-[#ffdfad] hover:bg-white/10"
+              >
+                ← 返回工作室
+              </button>
+            ) : (
+              NAV_ITEMS.map((item) => {
+                const active = activeZone === item.id
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => onSelectZone(item.id)}
+                    className={`rounded-full px-3 py-1.5 text-xs transition ${
+                      active
+                        ? 'bg-gradient-to-b from-[#df3f38] to-[#c22c26] font-medium text-white shadow-[0_2px_10px_rgba(208,52,45,0.45)]'
+                        : 'text-[#f0e0cc]/75 hover:bg-[#ffe6c8]/10 hover:text-[#faf2e8]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                )
+              })
+            )}
           </div>
         </div>
 
@@ -164,7 +175,11 @@ export function StudioHud({ onSelectZone, onCaptureScreenshot, onExportSubsceneH
               title={time.autoCycle ? '暂停时间流动' : '按 24 小时自动流逝'}
               className="flex h-6 w-6 items-center justify-center rounded-full bg-white/10 text-[#ffe8c8] transition hover:bg-white/20 disabled:opacity-35"
             >
-              {time.autoCycle ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3 translate-x-[0.5px]" />}
+              {time.autoCycle ? (
+                <Pause className="h-3 w-3" />
+              ) : (
+                <Play className="h-3 w-3 translate-x-[0.5px]" />
+              )}
             </button>
 
             {/* 日月渐变时间滑块 */}
@@ -209,14 +224,18 @@ export function StudioHud({ onSelectZone, onCaptureScreenshot, onExportSubsceneH
             </div>
 
             <div className="pointer-events-auto relative inline-flex items-center gap-0.5 rounded-full border border-[#ffe0c0]/15 bg-[#18120f]/75 p-1 shadow-[0_8px_24px_rgba(0,0,0,0.34)] backdrop-blur-md">
-              <button
-                onClick={() => onSelectZone('overview')}
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs text-[#f0e0cc]/80 transition hover:bg-[#ffe6c8]/10 hover:text-white"
-              >
-                <LayoutGrid className="h-3.5 w-3.5" />
-                全景
-              </button>
-              <span className="h-3.5 w-px bg-[#ffe4c6]/15" />
+              {!outside && (
+                <>
+                  <button
+                    onClick={() => onSelectZone('overview')}
+                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs text-[#f0e0cc]/80 transition hover:bg-[#ffe6c8]/10 hover:text-white"
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    全景
+                  </button>
+                  <span className="h-3.5 w-px bg-[#ffe4c6]/15" />
+                </>
+              )}
               <button
                 onClick={onCaptureScreenshot}
                 className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs text-[#f0e0cc]/80 transition hover:bg-[#ffe6c8]/10 hover:text-white"
@@ -225,14 +244,18 @@ export function StudioHud({ onSelectZone, onCaptureScreenshot, onExportSubsceneH
                 截图相机
               </button>
               <span className="h-3.5 w-px bg-[#ffe4c6]/15" />
-              <button
-                onClick={() => setExportMenuOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs text-[#f0e0cc]/80 transition hover:bg-[#ffe6c8]/10 hover:text-white"
-              >
-                <Code2 className="h-3.5 w-3.5" />
-                导出HTML
-              </button>
-              <span className="h-3.5 w-px bg-[#ffe4c6]/15" />
+              {!outside && (
+                <>
+                  <button
+                    onClick={() => setExportMenuOpen((v) => !v)}
+                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs text-[#f0e0cc]/80 transition hover:bg-[#ffe6c8]/10 hover:text-white"
+                  >
+                    <Code2 className="h-3.5 w-3.5" />
+                    导出HTML
+                  </button>
+                  <span className="h-3.5 w-px bg-[#ffe4c6]/15" />
+                </>
+              )}
               <button
                 onClick={() => setImmersive(!immersive)}
                 title={immersive ? '退出全屏展示' : '沉浸全屏展示'}
@@ -241,7 +264,7 @@ export function StudioHud({ onSelectZone, onCaptureScreenshot, onExportSubsceneH
                 {immersive ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
               </button>
 
-              {exportMenuOpen && (
+              {!outside && exportMenuOpen && (
                 <div className="absolute right-0 top-10 z-30 flex w-48 flex-col gap-1 rounded-xl border border-[#ffe0c0]/20 bg-[#1a130f]/95 p-1.5 shadow-2xl backdrop-blur-lg">
                   <button
                     onClick={() => {
@@ -278,7 +301,7 @@ export function StudioHud({ onSelectZone, onCaptureScreenshot, onExportSubsceneH
       </div>
 
       {/* 右下角：工作室摘要卡片（置于 flex 底部安全区，在全景与门视角下显示） */}
-      {(activeZone === 'overview' || activeZone === 'door') && (
+      {activeZone === 'overview' && (
         <div className="pointer-events-none mt-auto flex justify-end">
           <div className="pointer-events-auto w-72 rounded-2xl border border-[#ffe0c0]/15 bg-[#140f0c]/85 p-3.5 shadow-[0_14px_36px_rgba(0,0,0,0.48)] backdrop-blur-lg">
             <p className="m-0 mb-2.5 text-[11.5px] leading-relaxed text-[#f0e0cc]/75">

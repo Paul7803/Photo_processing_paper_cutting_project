@@ -16,12 +16,14 @@ import {
   renderBackgroundDecorationCanvas,
   renderForegroundMaskCanvas,
   renderInterLayerEmitterCanvas,
+  renderLanternPanelCanvas,
   renderPaperLayerCanvas,
 } from '../graphics/LampCompositor'
-import type {
-  AnimatedCutItem,
-  ExhibitionArtwork,
-  PaperCutLamp,
+import {
+  getLampKind,
+  type AnimatedCutItem,
+  type ExhibitionArtwork,
+  type PaperCutLamp,
 } from '../types'
 
 /** 将文本内容作为文件触发浏览器本地下载 */
@@ -56,9 +58,12 @@ function escapeHtml(text: string): string {
 }
 
 /**
- * 导出单个纸雕灯为独立离线交互 HTML（内置全部纸层贴图、层间投影、纸纤维滤镜与 3D 视差/展开交互）。
+ * 导出单个纸雕灯为独立离线交互 HTML（自动兼容相框式多层纸雕灯与四面红纸灯笼纸雕灯）。
  */
 export async function exportPaperCutLampHtml(lamp: PaperCutLamp): Promise<string> {
+  if (getLampKind(lamp) === 'lantern' && lamp.lantern) {
+    return exportLanternLampHtml(lamp)
+  }
   const ratio = Math.max(0.45, Math.min(2.2, lamp.aspectRatio || 1))
   const maxSide = 640
   const w = ratio >= 1 ? maxSide : Math.max(200, Math.round(maxSide * ratio))
@@ -242,6 +247,140 @@ export async function exportPaperCutLampHtml(lamp: PaperCutLamp): Promise<string
       const rx = ((e.clientY / window.innerHeight) - 0.5) * -14;
       const ry = ((e.clientX / window.innerWidth) - 0.5) * 18;
       frame.style.transform = 'rotateX(' + rx.toFixed(2) + 'deg) rotateY(' + ry.toFixed(2) + 'deg)';
+    });
+  </script>
+</body>
+</html>`
+}
+
+/** 导出四面中式红纸雕灯笼为可 360° 拖拽旋转与调光的独立交互 HTML */
+async function exportLanternLampHtml(lamp: PaperCutLamp): Promise<string> {
+  const lantern = lamp.lantern!
+  const finish = FRAME_FINISH_PALETTE[lamp.frameColor]
+  const panelUrls = await Promise.all(
+    lantern.panels.map(async (p) => {
+      const c = await renderLanternPanelCanvas(p.svgDataUrl ?? p.maskDataUrl, lantern, 420, 630, 1.0)
+      return { label: p.label, title: p.title, url: c.toDataURL('image/png') }
+    }),
+  )
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${escapeHtml(lamp.name)} · 四面纸雕灯笼独立展示</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; width: 100%; height: 100%;
+    background: radial-gradient(circle at 50% 45%, #2b1a12 0%, #0e0907 100%);
+    color: #f6ecde; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    overflow: hidden; user-select: none;
+  }
+  .header { position: fixed; top: 20px; left: 24px; }
+  .header h1 { margin: 0; font-size: 18px; letter-spacing: 0.14em; font-weight: 600; }
+  .header p { margin: 4px 0 0; font-size: 12px; color: rgba(246,236,222,0.62); }
+  .stage { perspective: 1300px; width: 320px; height: 460px; display: flex; align-items: center; justify-content: center; cursor: grab; }
+  .stage:active { cursor: grabbing; }
+  .lantern {
+    position: relative; width: 240px; height: 360px;
+    transform-style: preserve-3d;
+    transform: rotateX(-10deg) rotateY(-32deg);
+    transition: filter 0.15s ease;
+  }
+  .face {
+    position: absolute; inset: 0;
+    border: 14px solid ${finish.baseHex};
+    border-radius: 4px;
+    background: #1a0d0a;
+    box-shadow: inset 0 0 20px rgba(0,0,0,0.5), 0 0 42px ${lantern.glowColor}44;
+    overflow: hidden;
+  }
+  .face img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .f0 { transform: translateZ(120px); }
+  .f1 { transform: rotateY(90deg) translateZ(120px); }
+  .f2 { transform: rotateY(180deg) translateZ(120px); }
+  .f3 { transform: rotateY(-90deg) translateZ(120px); }
+  .base {
+    position: absolute; left: -18px; top: 356px; width: 276px; height: 276px;
+    background: ${finish.baseHex}; transform: rotateX(90deg) translateZ(138px);
+    box-shadow: 0 20px 60px rgba(0,0,0,0.7);
+  }
+  .controls {
+    position: fixed; bottom: 22px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    padding: 8px 16px; border-radius: 999px;
+    background: rgba(20, 15, 12, 0.84); border: 1px solid rgba(255,224,192,0.18);
+    backdrop-filter: blur(12px); font-size: 12px;
+  }
+  button {
+    border: 0; border-radius: 999px; padding: 6px 12px; cursor: pointer;
+    background: rgba(255,235,210,0.12); color: #f6eadc; font: inherit;
+  }
+  button.active { background: linear-gradient(180deg, #df3f38, #c22c26); color: #fff; }
+  label { display: inline-flex; align-items: center; gap: 6px; color: rgba(246,236,222,0.82); }
+</style>
+</head>
+<body>
+  <div class="header">
+    <h1>${escapeHtml(lamp.name)}</h1>
+    <p>四面红纸雕灯笼 · 左右拖拽 360° 观赏四面单层红纸剪影</p>
+  </div>
+  <div class="stage" id="stage">
+    <div class="lantern" id="lantern">
+      ${panelUrls
+        .map(
+          (p, i) =>
+            `<div class="face f${i}" title="${escapeHtml(p.label)} · ${escapeHtml(p.title)}"><img src="${p.url}" alt="${escapeHtml(p.title)}" /></div>`,
+        )
+        .join('\n      ')}
+      <div class="base"></div>
+    </div>
+  </div>
+  <div class="controls">
+    <button id="btn-spin" class="active">自动旋转</button>
+    ${panelUrls.map((p, i) => `<button data-face="${i}">${escapeHtml(p.label)}</button>`).join('')}
+    <label>亮度 <input id="bright" type="range" min="0.45" max="1.65" step="0.02" value="1" /></label>
+  </div>
+  <script>
+    const lantern = document.getElementById('lantern');
+    const stage = document.getElementById('stage');
+    const spinBtn = document.getElementById('btn-spin');
+    const bright = document.getElementById('bright');
+    let rotY = -32, rotX = -10, spinning = true, dragging = false, lastX = 0, lastY = 0;
+    function render() {
+      lantern.style.transform = 'rotateX(' + rotX.toFixed(1) + 'deg) rotateY(' + rotY.toFixed(1) + 'deg)';
+    }
+    function tick() {
+      if (spinning && !dragging) { rotY += 0.32; render(); }
+      requestAnimationFrame(tick);
+    }
+    tick();
+    stage.addEventListener('pointerdown', (e) => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+    window.addEventListener('pointerup', () => { dragging = false; });
+    window.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      rotY += (e.clientX - lastX) * 0.55;
+      rotX = Math.max(-28, Math.min(22, rotX - (e.clientY - lastY) * 0.3));
+      lastX = e.clientX; lastY = e.clientY;
+      render();
+    });
+    spinBtn.addEventListener('click', () => {
+      spinning = !spinning;
+      spinBtn.classList.toggle('active', spinning);
+    });
+    document.querySelectorAll('[data-face]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        spinning = false;
+        spinBtn.classList.remove('active');
+        rotY = -Number(btn.dataset.face) * 90 + 16;
+        rotX = -8;
+        render();
+      });
+    });
+    bright.addEventListener('input', () => {
+      lantern.style.filter = 'brightness(' + bright.value + ')';
     });
   </script>
 </body>
