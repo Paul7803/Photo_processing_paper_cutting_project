@@ -101,3 +101,26 @@ def test_fill_holes_preserves_open_gaps():
     rgb[mask] = (20,20,20)
     assert not silhouette(rgb,.3,False)[22,22]
     assert silhouette(rgb,.3,True)[22,22]
+
+
+def test_traditional_photo_matches_algorithm():
+    from app.core.mask import encode_rgba
+    from traditional_transfer.src.papercut import paper_mask
+
+    rgba = np.full((160, 240, 4), 255, np.uint8)
+    cv2.circle(rgba, (120, 80), 65, (170, 30, 10, 255), -1)
+    cv2.circle(rgba, (100, 60), 22, (255, 255, 255, 255), -1)
+    bgr = cv2.resize(cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR), (960, 640), interpolation=cv2.INTER_AREA)
+    for crescents in (True, False):
+        params = {'mode': 'traditional'}
+        if not crescents:
+            params['crescents'] = False
+        response = client.post('/api/transform/photo', json={
+            'imageDataUrl': encode_rgba(rgba), 'params': params,
+        })
+        assert response.status_code == 200
+        mask = decode_mask(response.json()['layers'][0]['maskDataUrl'])
+        expected = paper_mask(bgr, crescents=crescents) > 0
+        assert mask.shape == (1024, 1024)
+        assert mask.sum() == expected.sum() > 0
+        np.testing.assert_array_equal(mask[192:832, 32:992], expected)

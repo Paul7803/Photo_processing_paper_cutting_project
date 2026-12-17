@@ -88,7 +88,7 @@ export default function App() {
       </main>
 
       <footer className="border-t border-white/10 px-4 py-1.5 text-[11px] text-[#7a6f66]">
-        {busy ?? '就绪 · 当前为骨架版本：所有算法阶段为占位实现，用于打通总流程'}
+        {busy ?? '就绪 · 照片可先预览，再生成可编辑的剪纸图层'}
       </footer>
     </div>
   )

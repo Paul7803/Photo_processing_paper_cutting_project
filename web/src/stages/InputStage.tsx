@@ -1,9 +1,12 @@
+import { useState } from 'react'
+import { MaskPreview } from '../components/MaskPreview'
+import { PhotoControls, PhotoMarkers } from '../components/PhotoControls'
 import { api } from '../api/client'
 import { Panel } from '../components/Panel'
 import { Slider } from '../components/Slider'
 import { fileToDataUrl } from '../lib/image'
 import { useProject } from '../store/useProject'
-import { type SourceKind, type TransformParams } from '../types/project'
+import { defaultTransformParams, type SourceKind, type TransformParams, type TransformResponse } from '../types/project'
 
 const KINDS: { id: SourceKind; label: string; hint: string }[] = [
   { id: 'photo', label: '照片', hint: '上传人像 / 动物 / 建筑等照片' },
@@ -15,6 +18,15 @@ export function InputStage() {
   const { commit, busy, setLayers, update, setStep, setBusy, setError, pushOp } = useProject()
   const { inputDraft, setInputDraft } = useProject()
   const { kind, imageUrl, imageName, prompt, glyph, params } = inputDraft
+  const enhanced = kind === 'photo' && (params.mode === 'feather' || params.mode === 'architecture')
+  const [reference, setReference] = useState<TransformResponse | null>(null)
+  const [compare, setCompare] = useState(false)
+  const [preview, setPreview] = useState<{
+    image: string
+    params: TransformParams
+    result: TransformResponse
+  } | null>(null)
+  const current = preview?.image === imageUrl && preview.params === params ? preview.result : null
   const setKind = (kind: SourceKind) => setInputDraft({ kind })
   const setPrompt = (prompt: string) => setInputDraft({ prompt })
   const setGlyph = (glyph: string) => setInputDraft({ glyph })
@@ -22,12 +34,37 @@ export function InputStage() {
   const setParam = <K extends keyof TransformParams>(key: K, value: TransformParams[K]) =>
     setInputDraft({ params: { ...params, [key]: value } })
 
+  const toggleReference = async () => {
+    if (compare || reference) {
+      setCompare(!compare)
+      return
+    }
+    setError(null)
+    setBusy('正在生成传统剪纸对照…')
+    try {
+      const result = await api.transformPhoto(imageUrl, defaultTransformParams())
+      if (useProject.getState().inputDraft.imageUrl !== imageUrl) return
+      setReference(result)
+      setCompare(true)
+    } catch (err) {
+      setError(String(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
     try {
-      const imageUrl = await fileToDataUrl(file, 1024)
-      setInputDraft({ imageUrl, imageName: file.name })
+      // Skip the extra JPEG pass for ordinary photos. The backend fits the
+      // original to the working canvas, keeping fine architectural lines.
+      const imageUrl = await fileToDataUrl(file, 2048)
+      setPreview(null)
+      setReference(null)
+      setCompare(false)
+      setError(null)
+      setInputDraft({ imageUrl, imageName: file.name, params: { ...params, guides: [] } })
     } catch (err) {
       setError(String(err))
     }
@@ -36,17 +73,22 @@ export function InputStage() {
   const canGenerate =
     (kind === 'photo' && imageUrl) || (kind === 'text' && prompt.trim()) || (kind === 'glyph' && glyph.trim())
 
-  const generate = async () => {
+  const generate = async (previewOnly = false) => {
     setError(null)
     setBusy('正在生成剪纸掩码…')
     try {
       const res =
         kind === 'photo'
-          ? await api.transformPhoto(imageUrl, params)
+          ? current ?? await api.transformPhoto(imageUrl, params)
           : kind === 'text'
             ? await api.transformText(prompt, params)
             : await api.transformGlyph(glyph, 'default', params)
 
+      if (useProject.getState().inputDraft !== inputDraft) return
+      if (previewOnly) {
+        setPreview({ image: imageUrl, params, result: res })
+        return
+      }
       commit()
       const sourceValue = kind === 'photo' ? imageUrl : kind === 'text' ? prompt : glyph
       update((p) => {
@@ -69,8 +111,8 @@ export function InputStage() {
   }
 
   return (
-    <div className="grid h-full grid-cols-[1fr_320px] gap-4 p-4">
-      <div className="flex flex-col gap-4">
+    <div className="grid h-full grid-cols-[minmax(0,1fr)_306px] gap-4 overflow-auto p-4">
+      <div className="flex min-w-0 flex-col gap-4">
         <div className="flex gap-2">
           {KINDS.map((k) => (
             <button
@@ -88,23 +130,52 @@ export function InputStage() {
           ))}
         </div>
 
-        <Panel title={KINDS.find((k) => k.id === kind)!.label} className="flex-1">
+        <Panel title={KINDS.find((k) => k.id === kind)!.label} className="flex flex-1 flex-col">
           {kind === 'photo' && (
-            <div className="flex h-full flex-col gap-3">
+            <div className="flex flex-1 flex-col gap-3">
               <input
+                disabled={!!busy}
                 type="file"
                 accept="image/*"
                 onChange={onFile}
                 className="text-xs text-[#a3968a] file:mr-3 file:rounded file:border-0 file:bg-white/10 file:px-3 file:py-1.5 file:text-xs file:text-[#f2e9dc]"
               />
-              {imageUrl && <p className="text-xs text-[#a3968a]">已保留：{imageName || '输入图片'}，可直接调整参数重新生成，或选择文件替换。</p>}
-              <div className="flex flex-1 items-center justify-center rounded border border-dashed border-white/10 bg-[#14110f]">
-                {imageUrl ? (
-                  <img src={imageUrl} alt="输入照片" className="max-h-80 object-contain" />
-                ) : (
-                  <span className="text-xs text-[#7a6f66]">尚未选择图片</span>
-                )}
-              </div>
+              {imageUrl ? (
+                <div className="flex flex-1 flex-wrap gap-3">
+                  {enhanced && compare && reference && preview ? (
+                    <div className="flex min-w-0 flex-1 flex-col gap-2">
+                      <p className="text-xs text-[#c9bcae]">传统剪纸 · 默认参数</p>
+                      <div className="flex flex-1 items-center justify-center rounded bg-[#f5efe6]">
+                        <MaskPreview dataUrl={reference.layers[0].maskDataUrl} color={reference.layers[0].paperColor}
+                          className="max-h-[clamp(155px,calc(100vh-445px),55vh)] w-full rounded" />
+                      </div>
+                    </div>
+                  ) : enhanced ? (
+                    <PhotoMarkers imageUrl={imageUrl} params={params} setParam={setParam} />
+                  ) : (
+                    <div className="flex min-w-0 flex-1 items-center justify-center rounded bg-[#14110f]">
+                      <img src={imageUrl} alt="输入照片" className="max-h-[clamp(145px,calc(100vh-470px),52vh)] object-contain" />
+                    </div>
+                  )}
+                  {preview && (
+                    <div className="flex min-w-0 flex-1 flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2 text-xs text-[#c9bcae]">
+                        <span>{preview.result.layers[0].name}{!current && ' · 上次预览'}</span>
+                        <button onClick={() => { setPreview(null); setCompare(false) }}>收起</button>
+                      </div>
+                      <div className="flex flex-1 items-center justify-center rounded bg-[#f5efe6]">
+                        <MaskPreview dataUrl={preview.result.layers[0].maskDataUrl}
+                          color={preview.result.layers[0].paperColor} className="max-h-[clamp(155px,calc(100vh-445px),55vh)] w-full rounded" />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex min-h-40 flex-1 items-center justify-center rounded border border-dashed border-white/10 bg-[#14110f]">
+                  <span className="text-xs text-[#a3968a]">选择照片后可预览剪纸效果</span>
+                </div>
+              )}
+              {imageUrl && <p className="truncate text-xs text-[#a3968a]">已保留：{imageName || '输入图片'}</p>}
             </div>
           )}
 
@@ -127,47 +198,83 @@ export function InputStage() {
           )}
         </Panel>
 
-        <button
-          onClick={generate}
-          disabled={!canGenerate || !!busy || kind === 'text'}
-          className="rounded-md bg-[#c8102e] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#a50e26] disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          生成剪纸 →
-        </button>
+        <div className="flex gap-3">
+          {kind === 'photo' && (
+            <button onClick={() => generate(true)} disabled={!imageUrl || !!busy || !!current}
+              className="rounded-md border border-white/15 px-6 py-2 text-sm hover:bg-white/10 disabled:opacity-40">
+              {preview ? (current ? '预览已更新' : '更新预览') : '预览效果'}
+            </button>
+          )}
+          {enhanced && preview && preview.params.mode === params.mode && (
+            <button onClick={toggleReference} disabled={!!busy}
+              className="rounded-md border border-white/15 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-40">
+              {compare ? '返回原图' : '对比传统剪纸'}
+            </button>
+          )}
+          <button onClick={() => generate()} disabled={!canGenerate || !!busy || kind === 'text'}
+            className="flex-1 rounded-md bg-[#c8102e] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#a50e26] disabled:cursor-not-allowed disabled:opacity-40">
+            生成剪纸 →
+          </button>
+        </div>
       </div>
 
-      <div className="flex flex-col gap-4">
+      <div className="flex min-w-0 flex-col gap-4">
         <Panel title="变换参数">
           <div className="flex flex-col gap-3">
-            <label className="block text-xs text-[#a3968a]">
-              模式
-              <select
-                value={params.mode}
-                onChange={(e) => setParam('mode', e.target.value as TransformParams['mode'])}
-                className="mt-1 w-full rounded border border-white/10 bg-[#14110f] p-1.5 text-sm text-[#f2e9dc]"
-              >
-                <option value="silhouette">剪影</option>
-                <option value="lineart">线稿</option>
-              </select>
-            </label>
-            <Slider
-              label="细节层级"
-              value={params.detail}
-              min={0}
-              max={1}
-              step={0.01}
-              onChange={(v) => setParam('detail', v)}
-              format={(v) => v.toFixed(2)}
-            />
-            <Slider
-              label="线条粗细"
-              value={params.lineWidth}
-              min={0.1}
-              max={5}
-              step={0.1}
-              onChange={(v) => setParam('lineWidth', v)}
-              format={(v) => `${v.toFixed(1)}×`}
-            />
+            {kind === 'photo' && (
+              <label className="block text-xs text-[#a3968a]">
+                模式
+                <select
+                  value={params.mode}
+                  onChange={(e) => {
+                    setCompare(false)
+                    setParam('mode', e.target.value as TransformParams['mode'])
+                  }}
+                  className="mt-1 w-full rounded border border-white/10 bg-[#14110f] p-1.5 text-sm text-[#f2e9dc]"
+                >
+                  <option value="traditional">传统剪纸</option>
+                  <option value="feather">花鸟剪纸</option>
+                  <option value="architecture">建筑剪纸</option>
+                  <option value="silhouette">剪影</option>
+                  <option value="lineart">线稿</option>
+                </select>
+              </label>
+            )}
+            {enhanced ? (
+              <PhotoControls params={params} setParam={setParam} />
+            ) : kind === 'photo' && params.mode === 'traditional' ? (
+              <>
+                <label className="flex items-center gap-2 text-xs text-[#f2e9dc]">
+                  <input type="checkbox" checked={params.crescents}
+                    onChange={e => setParam('crescents', e.target.checked)} />
+                  添加月牙纹
+                </label>
+                <p className="text-xs leading-relaxed text-[#a3968a]">
+                  按明暗分出红白块面，保留主体轮廓和内部线条。处理线稿时可关闭月牙纹，减少装饰。
+                </p>
+              </>
+            ) : (
+              <>
+                <Slider
+                  label="细节层级"
+                  value={params.detail}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  onChange={(v) => setParam('detail', v)}
+                  format={(v) => v.toFixed(2)}
+                />
+                <Slider
+                  label="线条粗细"
+                  value={params.lineWidth}
+                  min={0.1}
+                  max={5}
+                  step={0.1}
+                  onChange={(v) => setParam('lineWidth', v)}
+                  format={(v) => `${v.toFixed(1)}×`}
+                />
+              </>
+            )}
             {kind === 'photo' && params.mode === 'silhouette' && <>
               <Slider
                 label="背景分离容差"
@@ -189,8 +296,12 @@ export function InputStage() {
 
         <Panel title="说明">
           <p className="text-xs leading-relaxed text-[#a3968a]">
-            这一步把输入变成<strong>二值掩码</strong>（255=纸，0=镂空）。
-            图片支持简单背景剪影和线稿，汉字支持笔画加粗与边框。调整参数后点击生成；下一步可检查孤岛并补桥。文字描述生成尚未接入。
+            {enhanced ? (
+              params.mode === 'feather'
+                ? '羽纹沿局部明暗和轮廓排列。若杂草被保留，试试居中主体。预览后可调整标记，再点更新预览。'
+                : '建筑模式强调梁柱和窗格。镜像适合正面拍摄、左右对称的建筑。斜拍或建筑群建议保留原视角。'
+            ) : '花鸟照片可试花鸟剪纸，楼阁和地标可试建筑剪纸。汉字支持笔画加粗与边框。'}
+            生成后可在变换页分析孤岛和细线。
           </p>
 
         </Panel>

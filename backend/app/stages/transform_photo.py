@@ -1,11 +1,20 @@
-"""Deterministic simple-background silhouette and line art."""
+"""照片转传统剪纸、剪影或线稿。"""
+import sys
+
 import cv2
 import numpy as np
-from ..config import CANVAS_SIZE
+from ..config import CANVAS_SIZE, ROOT_DIR
 from ..core.connectivity import components
-from ..core.mask import decode_image, encode_mask
+from ..core.mask import decode_image, encode_mask, paste_center
+from ..core.papercut import draft
 from ..core.stage import Stage
 from ..schemas import LayerModel, TransformResponse
+
+
+# Uvicorn also runs from backend/, with the sibling algorithm outside sys.path.
+if str(ROOT_DIR) not in sys.path:
+    sys.path.append(str(ROOT_DIR))
+from traditional_transfer.src.papercut import paper_mask
 
 
 def fill_holes(mask):
@@ -35,15 +44,30 @@ class PhotoTransformStage(Stage):
     name = 'transform.photo'
     owner = '输入端'
     implemented = True
-    description = '简单背景剪影 / Canny 线稿，等比例缩放与细节控制'
+    description = '花鸟与建筑剪纸 / 传统剪纸 / 简单背景剪影 / Canny 线稿，等比例缩放与细节控制'
     def run(self, req):
         rgb = decode_image(req.imageDataUrl)
         h, w = rgb.shape[:2]
         scale = (CANVAS_SIZE - 64) / max(h, w)
         rgb = cv2.resize(rgb, (max(1, round(w*scale)), max(1, round(h*scale))), interpolation=cv2.INTER_AREA)
+        p = req.params
+        if p.mode in ('feather', 'architecture'):
+            mask = draft(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), p)
+            name = '花鸟剪纸' if p.mode == 'feather' else '建筑剪纸'
+            layer = LayerModel(layerId='L0', name=name, maskDataUrl=encode_mask(mask))
+            return TransformResponse(layers=[layer], note='实剪前请检查孤岛和细线。')
+
+        if p.mode == 'traditional':
+            # Preserve the algorithm's internal cuts without further dilation or filling.
+            mask = paper_mask(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), crescents=p.crescents)
+            layer = LayerModel(
+                layerId='L0', name='传统剪纸' if p.crescents else '传统剪纸（无月牙纹）',
+                maskDataUrl=encode_mask(paste_center(mask > 0, CANVAS_SIZE)),
+            )
+            return TransformResponse(layers=[layer], note='可能存在孤岛，实剪前请检查连通性并补桥。')
+
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         gray = cv2.GaussianBlur(gray, (5,5), 0)
-        p = req.params
         if p.mode == 'lineart':
             high = 220 - 160*p.detail
             mask = cv2.Canny(gray, high*0.4, high) > 0

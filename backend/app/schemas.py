@@ -25,11 +25,27 @@ class LayerModel(BaseModel):
     visible: bool = True
 
 
+class PhotoGuide(BaseModel):
+    """位置按原图宽高归一化，避免预览缩放影响分割。"""
+
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    kind: Literal["keep", "remove", "eye"]
+
+
 class TransformParams(BaseModel):
     """生成/变换参数。前端滑块直接映射到这些字段。"""
 
     frame: Literal["none", "square", "circle"] = "none"
-    mode: Literal["silhouette", "lineart"] = "silhouette"
+    mode: Literal["silhouette", "lineart", "traditional", "feather", "architecture"] = "silhouette"
+    crescents: bool = True
+    guides: list[PhotoGuide] = Field(default_factory=list, max_length=64)
+    centerSubject: bool = True
+    extraction: Literal["auto", "center", "whole"] = "auto"
+    ornament: float = Field(.55, ge=0, le=1)
+    mirror: Literal["none", "left", "right"] = "none"
+    joinNearby: bool = True
+    photoFrame: Literal["none", "circle", "double"] = "none"
     detail: float = Field(0.5, ge=0.0, le=1.0, description="细节层级")
     lineWidth: float = Field(1.0, ge=0.1, le=5.0, description="线条粗细倍率")
     backgroundTolerance: float = Field(0.3, ge=0.0, le=1.0)
