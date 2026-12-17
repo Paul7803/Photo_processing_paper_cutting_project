@@ -3,7 +3,7 @@
  *
  * 设计核心：
  * - 采用周期性多关键帧 + C1 平滑插值（smoothstep），彻底消除时间滑块拖动或自动流逝时的亮度跳变；
- * - 同步驱动窗外晴空/星空渐变、太阳与月光弧线、丁达尔光束、室内漫反射、壁灯与台灯；
+ * - 同步驱动窗外晴空/星空渐变、太阳与月光弧线、室内漫反射、壁灯与台灯；
  * - 为工作台纸雕灯输出平滑的 `lampAdaptiveIntensity` 系数，实现「昼间温润、暮夜璀璨」的自适应光度调节；
  * - 展览墙顶射灯保持恒定克制的画廊照度（昼夜充足且不溢出干扰纸雕灯夜景氛围）。
  */
@@ -30,15 +30,11 @@ export interface LightingSnapshot {
 
   ceilingBounceIntensity: number
   daySkyTint: THREE.Color
-  daySkyOpacity: number
   nightSkyOpacity: number
   windowGlassTint: THREE.Color
   windowGlassOpacity: number
   /** 窗外 3D 竹林随昼夜平滑变色（白昼暖青绿 → 夜间深靛蓝黑剪影） */
-  bambooCulmColor: THREE.Color
   bambooLeafColor: THREE.Color
-  bambooEmissiveIntensity: number
-  sunRayOpacity: number
   dustOpacity: number
 
   /** 室内实用暖灯（台灯、门侧壁灯）平滑增益 */
@@ -64,7 +60,6 @@ interface Keyframe {
   windowFillIntensity: number
   ceilingBounce: number
   daySkyTint: number
-  sunRayOpacity: number
   practicalBoost: number
   lampAdaptive: number
   lampEmissive: number
@@ -87,7 +82,6 @@ const KEYFRAMES: Keyframe[] = [
     windowFillIntensity: 0.34,
     ceilingBounce: 0.58,
     daySkyTint: 0x1e2c4c,
-    sunRayOpacity: 0.04,
     practicalBoost: 1.75,
     lampAdaptive: 1.56,
     lampEmissive: 1.38,
@@ -105,7 +99,6 @@ const KEYFRAMES: Keyframe[] = [
     windowFillIntensity: 0.42,
     ceilingBounce: 0.65,
     daySkyTint: 0x2c3b5e,
-    sunRayOpacity: 0.06,
     practicalBoost: 1.65,
     lampAdaptive: 1.5,
     lampEmissive: 1.32,
@@ -123,7 +116,6 @@ const KEYFRAMES: Keyframe[] = [
     windowFillIntensity: 1.35,
     ceilingBounce: 1.05,
     daySkyTint: 0xffd09a,
-    sunRayOpacity: 0.24,
     practicalBoost: 1.28,
     lampAdaptive: 1.24,
     lampEmissive: 1.16,
@@ -140,8 +132,7 @@ const KEYFRAMES: Keyframe[] = [
     hemiIntensity: 1.16,
     windowFillIntensity: 2.2,
     ceilingBounce: 1.45,
-    daySkyTint: 0xfff0d4,
-    sunRayOpacity: 0.34,
+    daySkyTint: 0xfff7ea,
     practicalBoost: 1.02,
     lampAdaptive: 1.06,
     lampEmissive: 1.05,
@@ -159,7 +150,6 @@ const KEYFRAMES: Keyframe[] = [
     windowFillIntensity: 2.55,
     ceilingBounce: 1.58,
     daySkyTint: 0xfdf8ee,
-    sunRayOpacity: 0.22,
     practicalBoost: 0.78,
     lampAdaptive: 0.9,
     lampEmissive: 0.95,
@@ -177,7 +167,6 @@ const KEYFRAMES: Keyframe[] = [
     windowFillIntensity: 2.75,
     ceilingBounce: 1.62,
     daySkyTint: 0xf5f7fc,
-    sunRayOpacity: 0.16,
     practicalBoost: 0.68,
     lampAdaptive: 0.84,
     lampEmissive: 0.92,
@@ -195,7 +184,6 @@ const KEYFRAMES: Keyframe[] = [
     windowFillIntensity: 2.05,
     ceilingBounce: 1.38,
     daySkyTint: 0xffe2b4,
-    sunRayOpacity: 0.28,
     practicalBoost: 0.96,
     lampAdaptive: 1.04,
     lampEmissive: 1.04,
@@ -213,7 +201,6 @@ const KEYFRAMES: Keyframe[] = [
     windowFillIntensity: 1.22,
     ceilingBounce: 1.02,
     daySkyTint: 0xe68854,
-    sunRayOpacity: 0.22,
     practicalBoost: 1.32,
     lampAdaptive: 1.28,
     lampEmissive: 1.2,
@@ -231,7 +218,6 @@ const KEYFRAMES: Keyframe[] = [
     windowFillIntensity: 0.52,
     ceilingBounce: 0.72,
     daySkyTint: 0x3b446d,
-    sunRayOpacity: 0.08,
     practicalBoost: 1.62,
     lampAdaptive: 1.48,
     lampEmissive: 1.32,
@@ -249,7 +235,6 @@ const KEYFRAMES: Keyframe[] = [
     windowFillIntensity: 0.36,
     ceilingBounce: 0.6,
     daySkyTint: 0x1e2c4c,
-    sunRayOpacity: 0.04,
     practicalBoost: 1.75,
     lampAdaptive: 1.56,
     lampEmissive: 1.38,
@@ -267,7 +252,6 @@ const KEYFRAMES: Keyframe[] = [
     windowFillIntensity: 0.34,
     ceilingBounce: 0.58,
     daySkyTint: 0x1e2c4c,
-    sunRayOpacity: 0.04,
     practicalBoost: 1.75,
     lampAdaptive: 1.56,
     lampEmissive: 1.38,
@@ -291,7 +275,7 @@ function lerpColor(hexA: number, hexB: number, t: number): THREE.Color {
 
 /**
  * 计算任意时刻（0 ~ 1440 分钟）对应的平滑光影快照。
- * 当 `timeEnabled = false` 时，返回柔和均衡的「展厅恒定晨光（约 08:15）」状态。
+ * 当 `timeEnabled = false` 时，返回柔和均衡的「展厅恒定晨光（约 06:38）」状态。
  */
 export function evaluateStudioLighting(minutes: number, timeEnabled: boolean): LightingSnapshot {
   const effectiveMinutes = timeEnabled ? ((minutes % 1440) + 1440) % 1440 : 6 * 60 + 38
@@ -319,13 +303,24 @@ export function evaluateStudioLighting(minutes: number, timeEnabled: boolean): L
   const daySunY = lerp(2.4, 7.2, Math.pow(Math.max(0, elev), 0.85))
   const dayTargetX = lerp(1.05, -0.85, dayT)
 
-  const sunX = lerp(daySunX, -2.2, nightFactor)
-  const sunY = lerp(daySunY, 4.9, nightFactor)
-  const targetX = lerp(dayTargetX, 0.25, nightFactor)
+  const moon = smoothstep((nightFactor - 0.5) / 0.45)
+  const sunX = lerp(daySunX, -2.2, moon)
+  const sunY = lerp(daySunY, 4.9, moon)
+  const targetX = lerp(dayTargetX, 0.25, moon)
 
   const sunColor = lerpColor(k0.sunColor, k1.sunColor, u)
   const daySkyTint = lerpColor(k0.daySkyTint, k1.daySkyTint, u)
 
+  // Warm indirect room light survives dusk. The sun fades before switching to
+  // moonlight so the moving window shadow never sweeps back at full strength.
+  const daylight = 1 - smoothstep((nightFactor - 0.08) / 0.66)
+  const twilight = 4 * nightFactor * (1 - nightFactor)
+  const hemiSky = lerpColor(k0.hemiSky, k1.hemiSky, u)
+  const hemiGround = lerpColor(k0.hemiGround, k1.hemiGround, u)
+  hemiSky.lerp(new THREE.Color(0xffe1c2), nightFactor * 0.71)
+  hemiGround.lerp(new THREE.Color(0xd6c4b4), 0.65)
+  const bambooLeafColor = new THREE.Color(0x9f9a68).multiply(daySkyTint)
+    .lerp(new THREE.Color(0x142932), smoothstep(nightFactor))
   return {
     hour,
     isNight: nightFactor > 0.55,
@@ -333,28 +328,24 @@ export function evaluateStudioLighting(minutes: number, timeEnabled: boolean): L
     sunPos: new THREE.Vector3(sunX, sunY, -6.95),
     sunTarget: new THREE.Vector3(targetX, 0.28, 0.55),
     sunColor,
-    sunIntensity: lerp(k0.sunIntensity, k1.sunIntensity, u),
-    hemiSky: lerpColor(k0.hemiSky, k1.hemiSky, u),
-    hemiGround: lerpColor(k0.hemiGround, k1.hemiGround, u),
-    hemiIntensity: lerp(k0.hemiIntensity, k1.hemiIntensity, u),
-    windowFillColor: sunColor.clone(),
-    windowFillIntensity: lerp(k0.windowFillIntensity, k1.windowFillIntensity, u),
-    ceilingBounceIntensity: lerp(k0.ceilingBounce, k1.ceilingBounce, u),
+    sunIntensity: lerp(k0.sunIntensity, k1.sunIntensity, u) * daylight * 1.48 + 0.14 * moon,
+    hemiSky,
+    hemiGround,
+    hemiIntensity: lerp(k0.hemiIntensity, k1.hemiIntensity, u) * 0.92 + 0.38 * nightFactor,
+    windowFillColor: sunColor.clone().lerp(new THREE.Color(0xfff9f2), daylight * 0.72),
+    windowFillIntensity: lerp(k0.windowFillIntensity, k1.windowFillIntensity, u) * 1.18 + nightFactor * 0.58,
+    ceilingBounceIntensity: lerp(k0.ceilingBounce, k1.ceilingBounce, u) + nightFactor * 1.48,
     daySkyTint,
-    daySkyOpacity: Math.max(0, 1 - nightFactor * 1.04),
     nightSkyOpacity: smoothstep(nightFactor),
-    windowGlassTint: daySkyTint.clone().lerp(new THREE.Color(0x162742), nightFactor),
-    windowGlassOpacity: lerp(0.68, 0.14, nightFactor),
-    bambooCulmColor: lerpColor(0xb2b682, 0x132234, nightFactor),
-    bambooLeafColor: lerpColor(0xdbe0b4, 0x1b3048, nightFactor),
-    bambooEmissiveIntensity: lerp(0.32, 0.02, nightFactor),
-    sunRayOpacity: lerp(k0.sunRayOpacity, k1.sunRayOpacity, u),
-    dustOpacity: lerp(0.32, 0.12, nightFactor),
+    windowGlassTint: daySkyTint.clone().multiplyScalar(1.7).lerp(new THREE.Color(0x6d91bf), nightFactor),
+    windowGlassOpacity: 0.82 * daylight + 0.07 * nightFactor + 0.25 * twilight,
+    bambooLeafColor,
+    dustOpacity: 0.17 * daylight,
     practicalLampBoost: lerp(k0.practicalBoost, k1.practicalBoost, u),
-    lampAdaptiveIntensity: lerp(k0.lampAdaptive, k1.lampAdaptive, u),
-    lampEmissiveScale: lerp(k0.lampEmissive, k1.lampEmissive, u),
-    gallerySpotIntensity: lerp(k0.gallerySpot, k1.gallerySpot, u),
-    exposure: lerp(k0.exposure, k1.exposure, u),
+    lampAdaptiveIntensity: lerp(k0.lampAdaptive, k1.lampAdaptive, u) * (0.48 + 0.3 * nightFactor),
+    lampEmissiveScale: lerp(k0.lampEmissive, k1.lampEmissive, u) * (0.88 + 0.36 * nightFactor),
+    gallerySpotIntensity: lerp(k0.gallerySpot, k1.gallerySpot, u) * 2.35,
+    exposure: lerp(k0.exposure, k1.exposure, u) * 0.93,
   }
 }
 

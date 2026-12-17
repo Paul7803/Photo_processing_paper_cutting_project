@@ -15,23 +15,23 @@
  */
 
 import * as THREE from 'three'
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
+import { BACK_Z, DOOR, StudioCourtyard, WINDOW } from './StudioCourtyard'
+import { contactMap, createShadeFabric, metalReflections, timberUVs } from './StudioSurfaces'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { GifFramePlayer } from '../graphics/GifFramePlayer'
 import { composeLampFrontCanvas, FRAME_FINISH_PALETTE } from '../graphics/LampCompositor'
 import { renderPaperCutMotifDataUrl } from '../graphics/PaperCutPresets'
 import {
-  createBambooLeafTexture,
   createCorkTextures,
   createCuttingMatTexture,
-  createDaySkyBackdropTexture,
-  createNightSkyBackdropTexture,
   createPlasterTextures,
   createRugTextures,
   createSeededRandom,
   createSilkBoardTextures,
   createSoftCircleTexture,
-  createSunRayTexture,
   createWickerTexture,
+  getSpecialtyPaperFiberCanvas,
   createWindowGlazeTexture,
   createWoodTextures,
 } from '../graphics/ProceduralTextures'
@@ -84,11 +84,17 @@ const CAMERA_PRESETS: Record<StudioZone, CameraPreset> = {
 const ROOM_W = 7.6
 const ROOM_D = 7.4
 const ROOM_H = 3.3
-const BACK_Z = -2.6
 const FRONT_Z = 4.8
 const LEFT_X = -3.8
 const RIGHT_X = 3.8
+const TABLE_W = 2.6
+const TABLE_D = 0.98
 const TABLE_Y = 0.78
+const { left: WIN_X0, right: WIN_X1, sill: WIN_Y0, top: WIN_Y1 } = WINDOW
+const WIN_W = WIN_X1 - WIN_X0
+const WIN_H = WIN_Y1 - WIN_Y0
+const WIN_CX = (WIN_X0 + WIN_X1) / 2
+const WIN_CY = (WIN_Y0 + WIN_Y1) / 2
 
 export class StudioSceneEngine {
   private readonly container: HTMLElement
@@ -120,19 +126,14 @@ export class StudioSceneEngine {
   private ceilingBounce!: THREE.PointLight
   private deskSpot!: THREE.SpotLight
   private deskShadeMat!: THREE.MeshStandardMaterial
-  private sconceLight!: THREE.PointLight
+  private sconceLight!: THREE.SpotLight
   private sconceBulbMat!: THREE.MeshStandardMaterial
   private gallerySpotLights: THREE.SpotLight[] = []
-  private daySkyMat!: THREE.MeshBasicMaterial
-  private nightSkyMat!: THREE.MeshBasicMaterial
+  private readonly courtyard = new StudioCourtyard()
   private windowGlassMat!: THREE.MeshBasicMaterial
-  private bambooCulmMat!: THREE.MeshStandardMaterial
-  private bambooLeafMat!: THREE.MeshBasicMaterial
-  private sunRayMat!: THREE.MeshBasicMaterial
   private dustMat!: THREE.PointsMaterial
   private dustGeo!: THREE.BufferGeometry
   private dustPhases!: Float32Array
-  private bambooStalks: THREE.Group[] = []
 
   // 动态展品运行时
   private placedLamps: PlacedLampRuntime[] = []
@@ -160,7 +161,8 @@ export class StudioSceneEngine {
 
   private readonly raycaster = new THREE.Raycaster()
   private readonly pointerDown = new THREE.Vector2()
-  private readonly clock = new THREE.Clock()
+  private readonly clock = new THREE.Timer()
+  private readonly tabletopAO = contactMap(TABLE_W, TABLE_D)
   private readonly resizeObserver: ResizeObserver
   private rafId = 0
   private paused = false
@@ -178,14 +180,14 @@ export class StudioSceneEngine {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight)
     this.renderer.shadowMap.enabled = true
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    this.renderer.shadowMap.type = THREE.PCFShadowMap
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 1.12
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     container.appendChild(this.renderer.domElement)
 
     this.scene = new THREE.Scene()
-    this.scene.background = new THREE.Color(0x201610)
+    this.scene.background = new THREE.Color(0x334257)
     this.scene.fog = new THREE.FogExp2(0x261b14, 0.02)
 
     const w = container.clientWidth || window.innerWidth
@@ -208,14 +210,14 @@ export class StudioSceneEngine {
 
     // 初始化复用材质
     const walnutTex = createWoodTextures(
-      { base: '#754d32', dark: 'rgba(28, 14, 6, 0.34)', light: 'rgba(182, 130, 84, 0.18)' },
+      { base: '#775546', dark: 'rgba(28, 14, 6, 0.34)', light: 'rgba(182, 130, 84, 0.18)' },
       44,
       true,
     )
     this.darkWalnutMat = new THREE.MeshStandardMaterial({
       map: walnutTex.map,
       bumpMap: walnutTex.bumpMap,
-      bumpScale: 0.012,
+      bumpScale: 0.003,
       roughness: 0.54,
       metalness: 0.04,
     })
@@ -225,9 +227,11 @@ export class StudioSceneEngine {
       metalness: 0.08,
     })
     this.brassMat = new THREE.MeshStandardMaterial({
-      color: 0xd4aa60,
+      color: 0xbb8849,
       roughness: 0.3,
-      metalness: 0.85,
+      metalness: 0.82,
+      envMap: metalReflections(),
+      envMapIntensity: 1.4,
     })
 
     this.scene.add(this.roomGroup)
@@ -239,12 +243,16 @@ export class StudioSceneEngine {
     this.buildWorkbenchAndCraftProps()
     this.buildLeftShelfAndAnimatedBoard()
     this.buildRightExhibitionWall()
-    this.buildAtmosphereSunRaysAndDust()
+    this.buildDust()
+    this.roomGroup.traverse(obj => {
+      if (obj instanceof THREE.Mesh) obj.receiveShadow = true
+    })
     this.buildLightingRig()
 
     this.lastSnapshot = evaluateStudioLighting(this.currentMinutes, this.timeEnabled)
     this.applyLightingSnapshot(this.lastSnapshot)
 
+    this.clock.connect(document)
     this.bindPointerEvents()
     this.resizeObserver = new ResizeObserver(() => this.handleResize())
     this.resizeObserver.observe(container)
@@ -322,6 +330,7 @@ export class StudioSceneEngine {
     this.clearObject3D(this.placedLampsGroup)
     this.placedLamps = []
 
+    this.tabletopAO.restoreBase()
     const count = rendered.length
     if (count === 0) return
 
@@ -348,6 +357,7 @@ export class StudioSceneEngine {
       const w = ratio >= 1 ? maxDim : maxDim * ratio
       const h = ratio >= 1 ? maxDim / ratio : maxDim
       const d = 0.095
+      this.tabletopAO.shade(slot.x, -slot.z, w + 0.07, d + 0.03, 0.018, 0.95)
       const bar = 0.022
 
       const lampGroup = new THREE.Group()
@@ -517,7 +527,7 @@ export class StudioSceneEngine {
   setPaused(paused: boolean): void {
     this.paused = paused
     if (!paused) {
-      this.clock.getDelta() // 清空暂停期间累积的 dt，避免动画跳帧
+      this.clock.reset() // 清空暂停期间累积的 dt，避免动画跳帧
     }
   }
 
@@ -543,7 +553,12 @@ export class StudioSceneEngine {
     cast = true,
     recv = true,
   ): THREE.Mesh {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat)
+    const timber = mat === this.darkWalnutMat || mat.userData.timber
+    const geometry = timber && Math.min(w, h, d) >= 0.026
+      ? new RoundedBoxGeometry(w, h, d, 1, Math.min(0.005, Math.min(w, h, d) * 0.1))
+      : new THREE.BoxGeometry(w, h, d)
+    if (timber) timberUVs(geometry, mat === this.darkWalnutMat || mat.userData.vertical)
+    const mesh = new THREE.Mesh(geometry, mat)
     mesh.position.set(x, y, z)
     mesh.castShadow = cast
     mesh.receiveShadow = recv
@@ -554,38 +569,39 @@ export class StudioSceneEngine {
   private buildRoomShell(): void {
     const plaster = createPlasterTextures()
     const wallMat = new THREE.MeshStandardMaterial({
-      color: 0xf4ecdf,
+      color: 0xf9f5f3,
       map: plaster.map,
       bumpMap: plaster.bumpMap,
-      bumpScale: 0.012,
-      roughness: 0.88,
+      bumpScale: 0.003,
+      roughness: 0.94,
+      shadowSide: THREE.DoubleSide,
     })
 
     const floorTex = createWoodTextures(
       {
         base: '#ae8055',
-        tones: ['#b28358', '#a07249', '#be8f63', '#92653f', '#a97a50', '#b6875b'],
+        tones: ['#a67e60', '#9c7356', '#b68866', '#865f46', '#a97a59', '#b68b69'],
         dark: 'rgba(54, 30, 14, 0.24)',
         light: 'rgba(242, 204, 152, 0.16)',
       },
       11,
       false,
-      8,
+      11,
     )
     floorTex.map.repeat.set(3.2, 4.0)
     floorTex.bumpMap.repeat.set(3.2, 4.0)
     const floorMat = new THREE.MeshStandardMaterial({
       map: floorTex.map,
       bumpMap: floorTex.bumpMap,
-      bumpScale: 0.01,
-      roughness: 0.42,
+      bumpScale: 0.003,
+      roughness: 0.59,
       metalness: 0.03,
     })
 
     const ceilingTex = createWoodTextures(
       {
         base: '#9b714e',
-        tones: ['#a37854', '#906745', '#ab805b', '#875f3e', '#986e4c'],
+        tones: ['#956c50', '#875f47', '#996f54', '#80593f', '#90684e'],
         dark: 'rgba(42, 24, 12, 0.28)',
         light: 'rgba(225, 182, 134, 0.16)',
       },
@@ -598,34 +614,46 @@ export class StudioSceneEngine {
     const ceilingMat = new THREE.MeshStandardMaterial({
       map: ceilingTex.map,
       bumpMap: ceilingTex.bumpMap,
-      bumpScale: 0.014,
+      bumpScale: 0.003,
       roughness: 0.72,
       metalness: 0.02,
+      shadowSide: THREE.DoubleSide,
     })
 
     const beamTex = createWoodTextures(
-      { base: '#8a6142', dark: 'rgba(34, 18, 9, 0.30)', light: 'rgba(212, 166, 118, 0.18)' },
+      { base: '#785747', dark: 'rgba(34, 18, 9, 0.30)', light: 'rgba(212, 166, 118, 0.18)' },
       33,
     )
     beamTex.map.repeat.set(2.4, 1)
     const beamMat = new THREE.MeshStandardMaterial({
       map: beamTex.map,
       bumpMap: beamTex.bumpMap,
-      bumpScale: 0.015,
+      bumpScale: 0.003,
       roughness: 0.68,
+      shadowSide: THREE.DoubleSide,
       metalness: 0.03,
     })
 
+    beamMat.userData.timber = true
     const midZ = (BACK_Z + FRONT_Z) / 2
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_W, ROOM_D), floorMat)
     floor.rotation.x = -Math.PI / 2
     floor.position.set(0, 0, midZ)
     floor.receiveShadow = true
+    const floorAO = contactMap(ROOM_W, ROOM_D)
+    floorAO.edges()
+    floorAO.shade(-0.56, midZ + 0.22, 3.48, 2.41, 0.022, 0.74)
+    floorAO.shade(LEFT_X + 0.34, midZ - 0.5, 0.65, 2.12, 0.12, 0.73)
+    floorAO.apply(floor)
     this.roomGroup.add(floor)
 
     // 实心屋顶与裸露中式实木屋梁
-    this.addBox(this.roomGroup, ROOM_W + 0.6, 0.24, ROOM_D + 0.8, ceilingMat, 0, ROOM_H + 0.12, midZ - 0.15)
+    const ceiling = this.addBox(this.roomGroup, ROOM_W + 0.6, 0.24, ROOM_D + 0.8, ceilingMat, 0, ROOM_H + 0.12, midZ - 0.15)
     const beamXs = [-3.68, -2.56, -1.44, -0.32, 0.8, 1.92, 3.04, 3.68]
+    const ceilingAO = contactMap(ROOM_W + 0.6, ROOM_D + 0.8)
+    ceilingAO.edges()
+    for (const x of beamXs) ceilingAO.shade(x, 0, 0.22, ROOM_D + 0.8, 0.085, 0.8)
+    ceilingAO.apply(ceiling, 0, 0, true)
     beamXs.forEach((bx, idx) => {
       const isEdge = idx === 0 || idx === beamXs.length - 1
       const bh = isEdge ? 0.2 : 0.21
@@ -634,54 +662,78 @@ export class StudioSceneEngine {
     this.addBox(this.roomGroup, ROOM_W, 0.17, 0.14, beamMat, 0, ROOM_H - 0.085, BACK_Z + 0.07)
 
     // 左、右、前墙面
-    const leftWall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_D, ROOM_H), wallMat)
+    const leftWall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_D, ROOM_H), wallMat.clone())
     leftWall.rotation.y = Math.PI / 2
     leftWall.position.set(LEFT_X, ROOM_H / 2, midZ)
     leftWall.receiveShadow = true
+    leftWall.castShadow = true
+    const leftAO = contactMap(ROOM_D, ROOM_H)
+    leftAO.edges()
+    leftAO.shade(1.26 + midZ, 0.04, 1.88, 1.4, 0.048, 0.78)
+    leftAO.apply(leftWall)
     this.roomGroup.add(leftWall)
 
-    const rightWall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_D, ROOM_H), wallMat)
+    const rightWall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_D, ROOM_H), wallMat.clone())
     rightWall.rotation.y = -Math.PI / 2
     rightWall.position.set(RIGHT_X, ROOM_H / 2, midZ)
     rightWall.receiveShadow = true
+    rightWall.castShadow = true
+    const rightAO = contactMap(ROOM_D, ROOM_H)
+    rightAO.edges()
+    for (const z of [-1.18, 0.92]) rightAO.shade(z - midZ, -0.04, 1.83, 1.64, 0.05, 0.82)
+    rightAO.apply(rightWall)
     this.roomGroup.add(rightWall)
 
-    const frontWall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_W, ROOM_H), wallMat)
+    const frontWall = new THREE.Mesh(new THREE.PlaneGeometry(ROOM_W, ROOM_H), wallMat.clone())
     frontWall.rotation.y = Math.PI
     frontWall.position.set(0, ROOM_H / 2, FRONT_Z)
     this.roomGroup.add(frontWall)
 
-    // 后墙实体（留出真实大窗洞 X: -2.26 ~ +0.86, Y: 0.96 ~ 2.58）
-    const WIN_X0 = -2.26
-    const WIN_X1 = 0.86
-    const WIN_Y0 = 0.96
-    const WIN_Y1 = 2.58
-    const WIN_W = WIN_X1 - WIN_X0
-    const WIN_CX = (WIN_X0 + WIN_X1) / 2
-    const WALL_T = 0.22
+    // A single plaster shell prevents light leaking through seams at the jambs.
+    const backAO = contactMap(ROOM_W, ROOM_H)
+    backAO.edges()
+    backAO.shade(WIN_CX, WIN_CY - ROOM_H / 2 - 0.03, WIN_W + 0.16, WIN_H + 0.19, 0.053, 0.61)
+    backAO.shade(DOOR.x, DOOR.height / 2 - ROOM_H / 2, DOOR.width + 0.18, DOOR.height + 0.18, 0.052, 0.68)
+    const jambL = DOOR.x - DOOR.width / 2
+    const jambR = DOOR.x + DOOR.width / 2
+    const outline = new THREE.Shape()
+    outline.moveTo(LEFT_X, 0)
+    outline.lineTo(jambL, 0)
+    outline.lineTo(jambL, DOOR.height)
+    outline.lineTo(jambR, DOOR.height)
+    outline.lineTo(jambR, 0)
+    outline.lineTo(RIGHT_X, 0)
+    outline.lineTo(RIGHT_X, ROOM_H)
+    outline.lineTo(LEFT_X, ROOM_H)
+    outline.closePath()
+    const opening = new THREE.Path()
+    opening.moveTo(WIN_X0, WIN_Y0)
+    opening.lineTo(WIN_X0, WIN_Y1)
+    opening.lineTo(WIN_X1, WIN_Y1)
+    opening.lineTo(WIN_X1, WIN_Y0)
+    opening.closePath()
+    outline.holes.push(opening)
+    const shell = new THREE.ExtrudeGeometry(outline, { depth: 0.22, bevelEnabled: false })
+    const uv = shell.getAttribute('uv')
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(i, uv.getX(i) / ROOM_W, uv.getY(i) / ROOM_H)
+    }
+    const rear = new THREE.Mesh(shell, wallMat)
+    rear.position.z = BACK_Z - 0.22
+    rear.castShadow = true
+    backAO.apply(rear, 0, -ROOM_H / 2)
+    this.roomGroup.add(rear)
 
-    this.addBox(this.roomGroup, WIN_X0 - LEFT_X, ROOM_H, WALL_T, wallMat, (LEFT_X + WIN_X0) / 2, ROOM_H / 2, BACK_Z - WALL_T / 2)
-    this.addBox(this.roomGroup, RIGHT_X - WIN_X1, ROOM_H, WALL_T, wallMat, (WIN_X1 + RIGHT_X) / 2, ROOM_H / 2, BACK_Z - WALL_T / 2)
-    this.addBox(this.roomGroup, WIN_W, WIN_Y0, WALL_T, wallMat, WIN_CX, WIN_Y0 / 2, BACK_Z - WALL_T / 2)
-    this.addBox(this.roomGroup, WIN_W, ROOM_H - WIN_Y1, WALL_T, wallMat, WIN_CX, (WIN_Y1 + ROOM_H) / 2, BACK_Z - WALL_T / 2)
-
-    // 深胡桃木踢脚线
+    // 深胡桃木踢脚线在门框处收口
     const BASE_H = 0.11
-    this.addBox(this.roomGroup, ROOM_W, BASE_H, 0.03, this.darkWalnutMat, 0, BASE_H / 2, BACK_Z + 0.015, false, true)
+    for (const [a, b] of [[LEFT_X, jambL - 0.07], [jambR + 0.07, RIGHT_X]]) {
+      this.addBox(this.roomGroup, b - a, BASE_H, 0.03, this.darkWalnutMat, (a + b) / 2, BASE_H / 2, BACK_Z + 0.015, false)
+    }
     this.addBox(this.roomGroup, 0.03, BASE_H, ROOM_D, this.darkWalnutMat, LEFT_X + 0.015, BASE_H / 2, midZ, false, true)
     this.addBox(this.roomGroup, 0.03, BASE_H, ROOM_D, this.darkWalnutMat, RIGHT_X - 0.015, BASE_H / 2, midZ, false, true)
   }
 
   private buildLatticeWindowAndBambooCourtyard(): void {
-    const WIN_X0 = -2.26
-    const WIN_X1 = 0.86
-    const WIN_Y0 = 0.96
-    const WIN_Y1 = 2.58
-    const WIN_W = WIN_X1 - WIN_X0
-    const WIN_H = WIN_Y1 - WIN_Y0
-    const WIN_CX = (WIN_X0 + WIN_X1) / 2
-    const WIN_CY = (WIN_Y0 + WIN_Y1) / 2
-
     const windowGroup = new THREE.Group()
     this.roomGroup.add(windowGroup)
 
@@ -707,34 +759,22 @@ export class StudioSceneEngine {
       this.addBox(windowGroup, panelW, st, 0.055, this.darkWalnutMat, pcx, WIN_Y0 + st / 2, barZ)
       this.addBox(windowGroup, panelW, st, 0.055, this.darkWalnutMat, pcx, WIN_Y1 - st / 2, barZ)
 
-      const mw = 0.02
-      const innerW = panelW - 0.1
-      const innerH = WIN_H - 0.1
-      const subW = innerW * 0.56
-      const subH = innerH * 0.64
-
-      this.addBox(windowGroup, subW, mw, barD, this.darkWalnutMat, pcx, WIN_CY + subH / 2, barZ, true, false)
-      this.addBox(windowGroup, subW, mw, barD, this.darkWalnutMat, pcx, WIN_CY - subH / 2, barZ, true, false)
-      this.addBox(windowGroup, mw, subH, barD, this.darkWalnutMat, pcx - subW / 2, WIN_CY, barZ, true, false)
-      this.addBox(windowGroup, mw, subH, barD, this.darkWalnutMat, pcx + subW / 2, WIN_CY, barZ, true, false)
-
-      this.addBox(windowGroup, innerW, mw, barD, this.darkWalnutMat, pcx, WIN_CY + innerH * 0.38, barZ, true, false)
-      this.addBox(windowGroup, innerW, mw, barD, this.darkWalnutMat, pcx, WIN_CY - innerH * 0.38, barZ, true, false)
-      this.addBox(windowGroup, mw, innerH * 0.18, barD, this.darkWalnutMat, pcx, WIN_Y1 - 0.05 - innerH * 0.09, barZ, true, false)
-      this.addBox(windowGroup, mw, innerH * 0.18, barD, this.darkWalnutMat, pcx, WIN_Y0 + 0.05 + innerH * 0.09, barZ, true, false)
-
-      const cs = 0.11
-      const corners: [number, number][] = [
-        [px0 + 0.05 + cs / 2, WIN_Y1 - 0.05 - cs / 2],
-        [px0 + panelW - 0.05 - cs / 2, WIN_Y1 - 0.05 - cs / 2],
-        [px0 + 0.05 + cs / 2, WIN_Y0 + 0.05 + cs / 2],
-        [px0 + panelW - 0.05 - cs / 2, WIN_Y0 + 0.05 + cs / 2],
-      ]
-      for (const [cx, cy] of corners) {
-        this.addBox(windowGroup, cs, mw * 0.9, barD * 0.9, this.darkWalnutMat, cx, cy + cs / 2, barZ, true, false)
-        this.addBox(windowGroup, cs, mw * 0.9, barD * 0.9, this.darkWalnutMat, cx, cy - cs / 2, barZ, true, false)
-        this.addBox(windowGroup, mw * 0.9, cs, barD * 0.9, this.darkWalnutMat, cx - cs / 2, cy, barZ, true, false)
-        this.addBox(windowGroup, mw * 0.9, cs, barD * 0.9, this.darkWalnutMat, cx + cs / 2, cy, barZ, true, false)
+      // Interlocking stepped corners with continuous rails, flush with the sash.
+      const mw = 0.018
+      const edge = panelW / 2 - st
+      const top = WIN_H / 2 - st
+      const rail = edge - 0.104
+      for (const side of [-1, 1]) {
+        this.addBox(windowGroup, mw, 2 * (top - 0.09), barD, this.darkWalnutMat, pcx + side * rail, WIN_CY, barZ)
+        this.addBox(windowGroup, edge - rail, mw, barD, this.darkWalnutMat, pcx + side * (edge + rail) / 2, WIN_CY, barZ)
+        const y = WIN_CY + side * (top - 0.09)
+        this.addBox(windowGroup, rail * 2, mw, barD, this.darkWalnutMat, pcx, y, barZ)
+        for (const sx of [-1, 1]) {
+          this.addBox(windowGroup, mw, 0.19, barD, this.darkWalnutMat,
+            pcx + sx * (rail - 0.096), WIN_CY + side * (top - 0.095), barZ)
+          this.addBox(windowGroup, edge - rail + 0.096, mw, barD, this.darkWalnutMat,
+            pcx + sx * (edge + rail - 0.096) / 2, WIN_CY + side * (top - 0.19), barZ)
+        }
       }
     }
 
@@ -743,91 +783,19 @@ export class StudioSceneEngine {
       map: createWindowGlazeTexture(),
       color: 0xffffff,
       transparent: true,
+      toneMapped: false,
       opacity: 0.72,
       depthWrite: false,
     })
     const windowGlass = new THREE.Mesh(new THREE.PlaneGeometry(WIN_W, WIN_H), this.windowGlassMat)
-    windowGlass.position.set(WIN_CX, WIN_CY, BACK_Z - 0.09)
+    windowGlass.position.set(WIN_CX, WIN_CY, BACK_Z - 0.115)
     this.roomGroup.add(windowGlass)
 
-    // 窗外双层天幕（白昼晴空 + 深夜星空，随时间平滑淡入淡出）
-    const exterior = new THREE.Group()
-    this.scene.add(exterior)
-
-    this.daySkyMat = new THREE.MeshBasicMaterial({
-      map: createDaySkyBackdropTexture(),
-      color: 0xffffff,
-      transparent: true,
-      opacity: 1,
-    })
-    const daySky = new THREE.Mesh(new THREE.PlaneGeometry(11.5, 6.2), this.daySkyMat)
-    daySky.position.set(WIN_CX, 1.9, -6.2)
-    exterior.add(daySky)
-
-    this.nightSkyMat = new THREE.MeshBasicMaterial({
-      map: createNightSkyBackdropTexture(),
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-    })
-    const nightSky = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 6.3), this.nightSkyMat)
-    nightSky.position.set(WIN_CX, 1.9, -6.15)
-    exterior.add(nightSky)
-
-    // 3D 微风摇曳竹林（随昼夜平滑变为深蓝黑夜竹剪影）
-    this.bambooCulmMat = new THREE.MeshStandardMaterial({
-      color: 0xb2b682,
-      roughness: 0.85,
-      emissive: 0x424a2a,
-      emissiveIntensity: 0.32,
-    })
-    this.bambooLeafMat = new THREE.MeshBasicMaterial({
-      map: createBambooLeafTexture(),
-      color: 0xdbe0b4,
-      transparent: true,
-      opacity: 0.64,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    })
-    const bRand = createSeededRandom(808)
-    const bambooCoords: [number, number, number][] = [
-      [-2.55, -3.75, 0.024],
-      [-2.18, -4.05, 0.022],
-      [-1.85, -4.45, 0.02],
-      [0.35, -4.35, 0.022],
-      [0.72, -3.85, 0.024],
-      [1.12, -3.7, 0.025],
-    ]
-    const leafGeo = new THREE.PlaneGeometry(0.32, 0.072)
-    for (const [bx, bz, br] of bambooCoords) {
-      const stalk = new THREE.Group()
-      stalk.position.set(bx, 0, bz)
-      const culm = new THREE.Mesh(new THREE.CylinderGeometry(br * 0.78, br, 4.4, 8), this.bambooCulmMat)
-      culm.position.y = 2.2
-      stalk.add(culm)
-      for (let n = 1; n <= 7; n++) {
-        const ny = n * 0.52
-        if (ny > 1.0 && ny < 3.3) {
-          for (let k = 0; k < 5; k++) {
-            const leaf = new THREE.Mesh(leafGeo, this.bambooLeafMat)
-            const a = bRand() * Math.PI * 2
-            leaf.position.set(Math.cos(a) * 0.14, ny + (bRand() - 0.5) * 0.18, Math.sin(a) * 0.14)
-            leaf.rotation.set((bRand() - 0.5) * 0.6, a, (bRand() - 0.5) * 0.9 - 0.3)
-            stalk.add(leaf)
-          }
-        }
-      }
-      stalk.userData = { baseRotZ: (bRand() - 0.5) * 0.12, phase: bRand() * Math.PI * 2 }
-      stalk.rotation.z = stalk.userData.baseRotZ as number
-      exterior.add(stalk)
-      this.bambooStalks.push(stalk)
-    }
+    this.scene.add(this.courtyard)
   }
 
   private buildWoodenDoorAndSconce(): void {
-    const DOOR_X = 2.02
-    const DOOR_W = 0.94
-    const DOOR_H = 2.18
+    const { x: DOOR_X, width: DOOR_W, height: DOOR_H } = DOOR
     this.doorGroup.position.set(DOOR_X, 0, BACK_Z + 0.02)
     this.doorGroup.userData.hotspot = 'door'
     this.roomGroup.add(this.doorGroup)
@@ -837,15 +805,19 @@ export class StudioSceneEngine {
     this.addBox(this.doorGroup, 0.075, DOOR_H + 0.04, 0.06, this.darkWalnutMat, DOOR_W / 2 + 0.035, DOOR_H / 2, 0.01)
 
     const doorLeafMat = this.darkWalnutMat.clone()
-    doorLeafMat.color = new THREE.Color(0xd2b79e)
-    this.addBox(this.doorGroup, DOOR_W, DOOR_H, 0.045, doorLeafMat, 0, DOOR_H / 2, -0.005)
+    doorLeafMat.color.setRGB(1.18, 1.14, 1.1)
+    doorLeafMat.userData = { timber: true, vertical: true }
+    this.addBox(this.doorGroup, DOOR_W + 0.012, DOOR_H + 0.012, 0.045, doorLeafMat, 0, DOOR_H / 2, -0.005)
 
+    const molding = this.darkWalnutMat.clone()
+    molding.color.setHex(0xc8aea0)
+    molding.userData = { timber: true, vertical: true }
     const addDoorPanel = (cy: number, ph: number) => {
       const pw = DOOR_W - 0.24
-      this.addBox(this.doorGroup, pw, 0.03, 0.022, this.darkWalnutMat, 0, cy + ph / 2, 0.02, false, true)
-      this.addBox(this.doorGroup, pw, 0.03, 0.022, this.darkWalnutMat, 0, cy - ph / 2, 0.02, false, true)
-      this.addBox(this.doorGroup, 0.03, ph, 0.022, this.darkWalnutMat, -pw / 2, cy, 0.02, false, true)
-      this.addBox(this.doorGroup, 0.03, ph, 0.022, this.darkWalnutMat, pw / 2, cy, 0.02, false, true)
+      this.addBox(this.doorGroup, pw, 0.03, 0.022, molding, 0, cy + ph / 2, 0.02, false, true)
+      this.addBox(this.doorGroup, pw, 0.03, 0.022, molding, 0, cy - ph / 2, 0.02, false, true)
+      this.addBox(this.doorGroup, 0.03, ph, 0.022, molding, -pw / 2, cy, 0.02, false, true)
+      this.addBox(this.doorGroup, 0.03, ph, 0.022, molding, pw / 2, cy, 0.02, false, true)
       this.addBox(this.doorGroup, pw - 0.06, ph - 0.06, 0.012, doorLeafMat, 0, cy, 0.016, false, true)
     }
     addDoorPanel(1.5, 0.96)
@@ -858,9 +830,18 @@ export class StudioSceneEngine {
     handleBase.position.set(handleX, 1.02, 0.028)
     this.doorGroup.add(handleBase)
 
-    const lever = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.016, 0.016), this.brassMat)
+    const lever = new THREE.Mesh(new RoundedBoxGeometry(0.135, 0.017, 0.02, 2, 0.007), this.brassMat)
     lever.position.set(handleX + 0.048, 1.02, 0.048)
     this.doorGroup.add(lever)
+    const lock = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.019, 0.01, 20), this.brassMat)
+    lock.position.set(handleX, 0.955, 0.024)
+    lock.rotation.x = Math.PI / 2
+    this.doorGroup.add(lock)
+    for (const y of [0.22, 1.85]) {
+      const hinge = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.102, 12), this.brassMat)
+      hinge.position.set(DOOR_W / 2, y, 0.046)
+      this.doorGroup.add(hinge)
+    }
 
     // 门左侧复古黄铜暖光壁灯（呼应夜景参考图 image.png）
     const sconce = new THREE.Group()
@@ -882,9 +863,15 @@ export class StudioSceneEngine {
     const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.024, 12, 12), this.sconceBulbMat)
     bulb.position.set(0, -0.09, 0.1)
     sconce.add(bulb)
-    this.sconceLight = new THREE.PointLight(0xffb45a, 0.7, 2.8, 1.8)
+    this.sconceLight = new THREE.SpotLight(0xffdb94, 0.7, 2.8, 1.04, 0.83, 1.6)
+    this.sconceLight.target.position.set(0, -0.44, -0.05)
+    sconce.add(this.sconceLight.target)
     this.sconceLight.position.set(0, -0.14, 0.16)
     sconce.add(this.sconceLight)
+    const lip = new THREE.Mesh(new THREE.TorusGeometry(0.072, 0.004, 8, 28), this.brassMat)
+    lip.position.set(0, -0.11, 0.1)
+    lip.rotation.x = Math.PI / 2
+    sconce.add(lip)
     this.roomGroup.add(sconce)
   }
 
@@ -896,12 +883,15 @@ export class StudioSceneEngine {
       new THREE.MeshStandardMaterial({
         map: rugTex.map,
         bumpMap: rugTex.bumpMap,
-        bumpScale: 0.016,
+        bumpScale: 0.003,
         roughness: 0.94,
       }),
     )
     rug.position.set(-0.56, 0.007, -0.22)
     rug.receiveShadow = true
+    const rugAO = contactMap(3.45, 2.38)
+    rugAO.shade(-0.06, 0.1, 2.58, 1.05, 0.21, 0.81)
+    rugAO.apply(rug, 0, 0, true)
     this.roomGroup.add(rug)
 
     const tableWoodTex = createWoodTextures(
@@ -912,19 +902,27 @@ export class StudioSceneEngine {
     const tableWoodMat = new THREE.MeshStandardMaterial({
       map: tableWoodTex.map,
       bumpMap: tableWoodTex.bumpMap,
-      bumpScale: 0.014,
-      roughness: 0.5,
-      metalness: 0.04,
+      bumpScale: 0.003,
+      roughness: 0.64,
+      metalness: 0.03,
     })
 
+    tableWoodMat.userData.timber = true
     this.workbenchGroup.position.set(-0.62, 0, -0.35)
     this.workbenchGroup.userData.hotspot = 'workbench'
     this.roomGroup.add(this.workbenchGroup)
 
-    const TW = 2.6
-    const TD = 0.98
+    const TW = TABLE_W
+    const TD = TABLE_D
     const TOP_T = 0.068
-    this.addBox(this.workbenchGroup, TW, TOP_T, TD, tableWoodMat, 0, TABLE_Y - TOP_T / 2, 0)
+    const tabletop = this.addBox(this.workbenchGroup, TW, TOP_T, TD, tableWoodMat.clone(), 0, TABLE_Y - TOP_T / 2, 0)
+    const topAO = this.tabletopAO
+    topAO.shade(0.02, -0.12, 0.9, 0.46, 0.012, 0.57)
+    topAO.shade(0.58, 0.05, 0.1, 0.1, 0.025, 0.84)
+    topAO.shade(0.92, 0.1, 0.18, 0.17, 0.022, 0.79)
+    topAO.shade(-0.57, -0.25, 0.26, 0.19, 0.011, 0.63)
+    topAO.apply(tabletop, 0, 0, true)
+    topAO.saveBase()
     this.addBox(this.workbenchGroup, TW - 0.36, 0.07, TD - 0.24, this.darkWalnutMat, 0, TABLE_Y - TOP_T - 0.035, 0)
 
     const legW = 0.105
@@ -933,11 +931,16 @@ export class StudioSceneEngine {
     const legH = TABLE_Y - TOP_T
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
+        rugAO.shade(sx * legX - 0.06, 0.13 - sz * legZ, 0.19, 0.19, 0.076, 0.94)
+        rugAO.shade(sx * legX - 0.06, 0.13 - sz * legZ, 0.13, 0.13, 0.015, 0.95)
         this.addBox(this.workbenchGroup, legW, legH, legW, tableWoodMat, sx * legX, legH / 2, sz * legZ)
       }
       this.addBox(this.workbenchGroup, 0.075, 0.085, legZ * 2 + 0.04, tableWoodMat, sx * legX, 0.22, 0)
     }
     this.addBox(this.workbenchGroup, TW - 0.34, 0.078, 0.075, tableWoodMat, 0, 0.22, 0)
+    for (const side of [-1, 1]) {
+      this.addBox(this.workbenchGroup, 0.045, 0.084, 0.014, this.darkWalnutMat, side * legX, 0.22, legZ + legW / 2)
+    }
 
     // 动态摆放纸雕灯的专用容器
     this.placedLampsGroup.userData.hotspot = 'workbench'
@@ -974,20 +977,27 @@ export class StudioSceneEngine {
     this.workbenchGroup.add(activeCut)
 
     // 散落红宣纸、剪刀、刻刀与陶制笔筒
-    const redPaperMat = new THREE.MeshStandardMaterial({ color: 0xc42520, roughness: 0.82, side: THREE.DoubleSide })
+    const paperGrain = new THREE.CanvasTexture(getSpecialtyPaperFiberCanvas())
+    const redPaperMat = new THREE.MeshStandardMaterial({
+      color: 0xb42421, roughness: 0.82, side: THREE.DoubleSide, bumpMap: paperGrain, bumpScale: 0.001,
+    })
+    const vermilion = redPaperMat.clone()
+    vermilion.color.setHex(0xe33a32)
     for (const [rx, rz, rot, rw, rd] of [
       [-0.58, 0.26, 0.18, 0.24, 0.18],
       [-0.52, 0.22, -0.1, 0.21, 0.17],
     ]) {
-      const sheet = new THREE.Mesh(new THREE.PlaneGeometry(rw, rd), redPaperMat)
+      const sheet = new THREE.Mesh(new THREE.PlaneGeometry(rw, rd), rot > 0 ? redPaperMat : vermilion)
       sheet.rotation.x = -Math.PI / 2
       sheet.rotation.z = rot
-      sheet.position.set(rx, TABLE_Y + 0.003 + Math.abs(rot) * 0.004, rz)
+      sheet.position.set(rx, TABLE_Y + (rot > 0 ? 0.002 : 0.003), rz)
       sheet.receiveShadow = true
       this.workbenchGroup.add(sheet)
     }
 
-    const steelMat = new THREE.MeshStandardMaterial({ color: 0xcfd4d8, roughness: 0.28, metalness: 0.88 })
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: 0xcfd4d8, roughness: 0.28, metalness: 0.88, envMap: this.brassMat.envMap,
+    })
     const scissors = new THREE.Group()
     scissors.position.set(0.24, TABLE_Y + 0.01, 0.18)
     scissors.rotation.y = -0.45
@@ -1001,6 +1011,9 @@ export class StudioSceneEngine {
       loop.position.set(-0.045, 0, s * 0.022)
       scissors.add(loop)
     }
+    const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.009, 12), this.brassMat)
+    pin.position.x = 0.001
+    scissors.add(pin)
     this.workbenchGroup.add(scissors)
 
     const toolWoodMat = new THREE.MeshStandardMaterial({ color: 0xb0804d, roughness: 0.65 })
@@ -1025,12 +1038,20 @@ export class StudioSceneEngine {
     const cupGroup = new THREE.Group()
     cupGroup.position.set(0.58, TABLE_Y, -0.05)
     const cup = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.042, 0.036, 0.11, 18),
+      new THREE.CylinderGeometry(0.042, 0.036, 0.11, 32, 1, true),
       new THREE.MeshStandardMaterial({ color: 0xd9cbb8, roughness: 0.62 }),
     )
     cup.position.y = 0.055
     cup.castShadow = true
     cupGroup.add(cup)
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.041, 0.0026, 8, 32), cup.material)
+    rim.rotation.x = Math.PI / 2
+    rim.position.y = 0.11
+    cupGroup.add(rim)
+    const inside = new THREE.Mesh(new THREE.CircleGeometry(0.041, 32), this.ebonyMat)
+    inside.rotation.x = -Math.PI / 2
+    inside.position.y = 0.105
+    cupGroup.add(inside)
     for (let i = 0; i < 6; i++) {
       const stick = new THREE.Mesh(
         new THREE.CylinderGeometry(0.004, 0.0035, 0.2, 8),
@@ -1049,13 +1070,14 @@ export class StudioSceneEngine {
     deskLampGroup.rotation.y = -0.38
     this.workbenchGroup.add(deskLampGroup)
 
-    const oakMat = new THREE.MeshStandardMaterial({ color: 0x9c6b42, roughness: 0.56 })
+    const oakMat = this.darkWalnutMat.clone()
+    oakMat.color.setRGB(1.12, 1.08, 1.04)
     const base = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.092, 0.026, 24), oakMat)
     base.position.y = 0.013
     base.castShadow = true
     deskLampGroup.add(base)
 
-    const arm1 = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.34, 0.024), oakMat)
+    const arm1 = new THREE.Mesh(new RoundedBoxGeometry(0.024, 0.34, 0.024, 1, 0.003), oakMat)
     arm1.position.set(0.045, 0.17, 0)
     arm1.rotation.z = -0.26
     arm1.castShadow = true
@@ -1066,15 +1088,18 @@ export class StudioSceneEngine {
     joint.position.set(0.09, 0.32, 0)
     deskLampGroup.add(joint)
 
-    const arm2 = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.28, 0.022), oakMat)
+    const arm2 = new THREE.Mesh(new RoundedBoxGeometry(0.022, 0.28, 0.022, 1, 0.003), oakMat)
     arm2.position.set(-0.02, 0.4, 0)
     arm2.rotation.z = 0.92
     arm2.castShadow = true
     deskLampGroup.add(arm2)
 
+    const fabric = createShadeFabric()
     this.deskShadeMat = new THREE.MeshStandardMaterial({
-      color: 0xf4e3c4,
-      emissive: new THREE.Color(0xffbe68),
+      color: 0xe0ceb6,
+      map: fabric,
+      emissiveMap: fabric,
+      emissive: new THREE.Color(0xffd384),
       emissiveIntensity: 0.85,
       roughness: 0.86,
       side: THREE.DoubleSide,
@@ -1083,6 +1108,12 @@ export class StudioSceneEngine {
     shade.position.set(-0.15, 0.39, 0)
     shade.rotation.z = 0.36
     shade.castShadow = true
+    for (const end of [-1, 1]) {
+      const lip = new THREE.Mesh(new THREE.TorusGeometry(end === 1 ? 0.055 : 0.125, 0.003, 8, 40), this.brassMat)
+      lip.rotation.x = Math.PI / 2
+      lip.position.y = end * 0.0825
+      shade.add(lip)
+    }
     deskLampGroup.add(shade)
 
     const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.028, 12, 12), new THREE.MeshBasicMaterial({ color: 0xfff3d4 }))
@@ -1104,10 +1135,11 @@ export class StudioSceneEngine {
     const shelfWoodMat = new THREE.MeshStandardMaterial({
       map: shelfWoodTex.map,
       bumpMap: shelfWoodTex.bumpMap,
-      bumpScale: 0.012,
+      bumpScale: 0.003,
       roughness: 0.54,
     })
 
+    shelfWoodMat.userData.timber = true
     // 左侧实木宣纸与匠人器具收纳架（还原并丰富中式作坊陈设）
     const shelfGroup = new THREE.Group()
     shelfGroup.position.set(LEFT_X + 0.34, 0, 0.62)
@@ -1325,7 +1357,7 @@ export class StudioSceneEngine {
     const corkMat = new THREE.MeshStandardMaterial({
       map: corkTex.map,
       bumpMap: corkTex.bumpMap,
-      bumpScale: 0.014,
+      bumpScale: 0.003,
       roughness: 0.92,
     })
 
@@ -1506,24 +1538,7 @@ export class StudioSceneEngine {
     this.galleryDynamicGroup.add(container)
   }
 
-  private buildAtmosphereSunRaysAndDust(): void {
-    this.sunRayMat = new THREE.MeshBasicMaterial({
-      map: createSunRayTexture(),
-      transparent: true,
-      opacity: 0.34,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    })
-    const raysGroup = new THREE.Group()
-    for (let i = 0; i < 4; i++) {
-      const ray = new THREE.Mesh(new THREE.PlaneGeometry(0.68, 3.8), this.sunRayMat)
-      ray.position.set(-2.26 + 0.42 + i * 0.76, 1.38, -1.25)
-      ray.rotation.set(-0.62, 0.26, -0.24)
-      raysGroup.add(ray)
-    }
-    this.scene.add(raysGroup)
-
+  private buildDust(): void {
     const moteCount = 60
     const motePos = new Float32Array(moteCount * 3)
     this.dustPhases = new Float32Array(moteCount)
@@ -1539,7 +1554,7 @@ export class StudioSceneEngine {
     this.dustMat = new THREE.PointsMaterial({
       map: createSoftCircleTexture(),
       color: 0xffe4ad,
-      size: 0.028,
+      size: 0.016,
       transparent: true,
       opacity: 0.3,
       blending: THREE.AdditiveBlending,
@@ -1559,21 +1574,22 @@ export class StudioSceneEngine {
     this.sunLight.shadow.mapSize.set(2048, 2048)
     this.sunLight.shadow.camera.near = 1.0
     this.sunLight.shadow.camera.far = 19.0
-    this.sunLight.shadow.camera.left = -4.8
-    this.sunLight.shadow.camera.right = 4.8
-    this.sunLight.shadow.camera.top = 3.8
-    this.sunLight.shadow.camera.bottom = -2.6
-    this.sunLight.shadow.bias = -0.00045
-    this.sunLight.shadow.normalBias = 0.022
+    this.sunLight.shadow.camera.left = -6.4
+    this.sunLight.shadow.camera.right = 6.4
+    this.sunLight.shadow.camera.top = 6.2
+    this.sunLight.shadow.camera.bottom = -5.2
+    this.sunLight.shadow.radius = 4.4
+    this.sunLight.shadow.bias = -0.00008
+    this.sunLight.shadow.normalBias = 0.006
     this.scene.add(this.sunLight)
     this.scene.add(this.sunLight.target)
 
     this.windowFillLight = new THREE.PointLight(0xffe4ba, 2.2, 11.5, 1.25)
-    this.windowFillLight.position.set(-0.65, 1.9, -1.45)
+    this.windowFillLight.position.set(WIN_CX, 2.05, BACK_Z + 1.32)
     this.scene.add(this.windowFillLight)
 
-    this.ceilingBounce = new THREE.PointLight(0xffd9a8, 1.45, 12.0, 1.25)
-    this.ceilingBounce.position.set(0.15, 1.65, 1.45)
+    this.ceilingBounce = new THREE.PointLight(0xffdfb9, 1.45, 12.0, 1.35)
+    this.ceilingBounce.position.set(0.65, 1.98, 0.96)
     this.scene.add(this.ceilingBounce)
   }
 
@@ -1592,21 +1608,16 @@ export class StudioSceneEngine {
     this.windowFillLight.intensity = s.windowFillIntensity
     this.ceilingBounce.intensity = s.ceilingBounceIntensity
 
-    this.daySkyMat.color.copy(s.daySkyTint)
-    this.daySkyMat.opacity = s.daySkyOpacity
-    this.nightSkyMat.opacity = s.nightSkyOpacity
+    this.brassMat.envMapIntensity = 0.84 + 0.24 * (1 - s.nightFactor)
+    this.courtyard.updateLight(s)
     this.windowGlassMat.color.copy(s.windowGlassTint)
     this.windowGlassMat.opacity = s.windowGlassOpacity
-    this.bambooCulmMat.color.copy(s.bambooCulmColor)
-    this.bambooCulmMat.emissiveIntensity = s.bambooEmissiveIntensity
-    this.bambooLeafMat.color.copy(s.bambooLeafColor)
-    this.sunRayMat.opacity = s.sunRayOpacity
     this.dustMat.opacity = s.dustOpacity
 
-    this.deskSpot.intensity = 1.95 * s.practicalLampBoost
-    this.deskShadeMat.emissiveIntensity = 0.78 * s.practicalLampBoost
-    this.sconceLight.intensity = 0.55 * s.practicalLampBoost
-    this.sconceBulbMat.emissiveIntensity = 0.55 * s.practicalLampBoost
+    this.deskSpot.intensity = 1.05 * s.practicalLampBoost
+    this.deskShadeMat.emissiveIntensity = 1.24 * s.practicalLampBoost
+    this.sconceLight.intensity = 0.64 * s.practicalLampBoost * s.nightFactor
+    this.sconceBulbMat.emissiveIntensity = 0.88 * s.practicalLampBoost * s.nightFactor
 
     for (const sp of this.gallerySpotLights) {
       sp.intensity = s.gallerySpotIntensity
@@ -1705,8 +1716,9 @@ export class StudioSceneEngine {
     this.rafId = requestAnimationFrame(this.animate)
     if (this.paused) return
 
-    const dt = Math.min(this.clock.getDelta(), 0.05)
-    const t = this.clock.elapsedTime
+    this.clock.update()
+    const dt = Math.min(this.clock.getDelta(), 0.1)
+    const t = this.clock.getElapsed()
 
     // 24 小时自然时间流动
     if (this.timeEnabled && this.timeAutoCycle) {
@@ -1732,17 +1744,13 @@ export class StudioSceneEngine {
 
     // 工作台纸雕灯自然暖光微呼吸（随昼夜自适应强度平滑变化）
     for (const lamp of this.placedLamps) {
-      const flicker = 0.95 + 0.05 * Math.sin(t * 3.8 + lamp.phase) + 0.02 * Math.sin(t * 8.5 + lamp.phase)
+      const flicker = 0.99 + 0.01 * Math.sin(t * 1.65 + lamp.phase)
       lamp.pointLight.intensity =
         lamp.baseLightIntensity * this.lastSnapshot.lampAdaptiveIntensity * flicker
     }
 
     // 窗外竹林微风摇曳
-    for (const stalk of this.bambooStalks) {
-      const base = stalk.userData.baseRotZ as number
-      const phase = stalk.userData.phase as number
-      stalk.rotation.z = base + Math.sin(t * 0.85 + phase) * 0.018
-    }
+    this.courtyard.sway(t)
 
     // 漂浮金色光尘
     const posAttr = this.dustGeo.getAttribute('position') as THREE.BufferAttribute
@@ -1778,6 +1786,8 @@ export class StudioSceneEngine {
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
           for (const m of mats) {
             if ('map' in m && m.map) (m.map as THREE.Texture).dispose()
+            if ('bumpMap' in m && m.bumpMap) (m.bumpMap as THREE.Texture).dispose()
+            if ('aoMap' in m && m.aoMap) (m.aoMap as THREE.Texture).dispose()
             if ('emissiveMap' in m && m.emissiveMap) (m.emissiveMap as THREE.Texture).dispose()
             m.dispose()
           }
@@ -1797,8 +1807,13 @@ export class StudioSceneEngine {
       tile.texture.dispose()
     }
     this.animatedTiles = []
-    this.clearObject3D(this.placedLampsGroup)
-    this.clearObject3D(this.galleryDynamicGroup)
+    this.clearObject3D(this.scene)
+    this.dustGeo.dispose()
+    this.dustMat.map?.dispose()
+    this.dustMat.dispose()
+    this.sunLight.shadow.dispose()
+    this.clock.dispose()
+    this.brassMat.envMap?.dispose()
     this.controls.dispose()
     this.renderer.dispose()
     this.renderer.domElement.remove()
