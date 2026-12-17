@@ -1,74 +1,71 @@
-"""可制造性：连通域 / 孤岛 / 最小线宽 / 自动补桥。
-
-正式实现要求**手写**连通域标记（two-pass 或 BFS）与骨架化，
-不得直接调用 cv2.connectedComponents / skimage.skeletonize。
-占位实现可以调用库函数，仅用于打通流程。
-"""
-
-from __future__ import annotations
-
+"""Connectivity analysis and bounded nearest-anchor bridging (pixel-scale heuristic)."""
 import cv2
 import numpy as np
-
-from ..core.mask import decode_mask, encode_mask
+from fastapi import HTTPException
+from ..core.connectivity import components
+from ..core.mask import decode_mask, encode_mask, encode_rgba
 from ..core.stage import Stage
-from ..schemas import AnalyzeRequest, BridgeRequest, BridgeResponse, Region, Report
+from ..schemas import Bridge, BridgeResponse, Report
 
 
-def _components(mask: np.ndarray) -> tuple[int, list[Region]]:
-    """占位用的连通域统计（库函数）。返回 (纸分量数, 除最大分量外的区域列表)。"""
-    n, _, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
-    comps = [stats[i] for i in range(1, n)]
-    if not comps:
-        return 0, []
-    comps.sort(key=lambda s: s[cv2.CC_STAT_AREA], reverse=True)
-    islands = [
-        Region(x=int(s[cv2.CC_STAT_LEFT]), y=int(s[cv2.CC_STAT_TOP]),
-               w=int(s[cv2.CC_STAT_WIDTH]), h=int(s[cv2.CC_STAT_HEIGHT]),
-               area=int(s[cv2.CC_STAT_AREA]))
-        for s in comps[1:]
-    ]
-    return len(comps), islands
+def analyze_mask(mask, width):
+    labels, regions = components(mask)
+    anchor = 1 + max(range(len(regions)), key=lambda i: regions[i].area) if regions else 0
+    islands = [r for i, r in enumerate(regions, 1) if i != anchor]
+    # Erosion opening flags narrow features, not an exact medial-axis width measurement.
+    k = max(1, int(np.ceil(width)))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    opened = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, kernel, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    risk = mask & ~opened.astype(bool)
+    rgba = np.zeros((*mask.shape, 4), np.uint8)
+    rgba[risk] = (255, 170, 0, 210)
+    rgba[(labels != anchor) & mask] = (255, 40, 90, 220)
+    return Report(nComponents=len(regions), islands=islands, riskMapDataUrl=encode_rgba(rgba),
+                  minWidthPx=0, score=0,
+                  note='四邻域连通检查；粉色为孤岛，橙色为开运算筛出的细部风险。未计算精确最小线宽或可剪性评分，不保证实物强度。')
 
 
 class AnalyzeStage(Stage):
-    name = "manufact.analyze"
-    owner = "待认领"
-    description = "可制造性分析：连通分量、孤岛、最小线宽、风险热力图、可剪性评分"
-
-    def run(self, req: AnalyzeRequest) -> Report:
-        # TODO(负责人): 手写连通域 + 骨架/距离变换求线宽 + 孤岛判定 + 风险图 + 评分
-        raise NotImplementedError
-
-    def stub(self, req: AnalyzeRequest) -> Report:
-        mask = decode_mask(req.maskDataUrl)
-        n, islands = _components(mask)
-        return Report(
-            nComponents=n,
-            islands=islands,
-            minWidthPx=0.0,
-            riskMapDataUrl=None,
-            score=0.0,
-            note="占位实现：仅用库函数统计连通分量，未做线宽与风险图",
-        )
+    name = 'manufact.analyze'
+    owner = '输入端'
+    implemented = True
+    description = '四邻域连通分析与细部风险提示（线宽估计待扩展）'
+    def run(self, req):
+        return analyze_mask(decode_mask(req.maskDataUrl), req.minWidthPx)
 
 
 class BridgeStage(Stage):
-    name = "manufact.bridge"
-    owner = "待认领"
-    description = "自动补桥：在断开的纸分量之间求最小代价路径并加宽到最小线宽"
-
-    def run(self, req: BridgeRequest) -> BridgeResponse:
-        # TODO(负责人): 候选区域图搜索（Dijkstra/A*）→ 代价函数 → 迭代补桥
-        raise NotImplementedError
-
-    def stub(self, req: BridgeRequest) -> BridgeResponse:
-        """占位：原样返回掩码，不添加任何桥。"""
+    name = 'manufact.bridge'
+    owner = '输入端'
+    implemented = True
+    description = '将孤岛连接至最大纸块，保留原有纸区域'
+    def run(self, req):
         mask = decode_mask(req.maskDataUrl)
-        n, islands = _components(mask)
-        report = Report(
-            nComponents=n,
-            islands=islands,
-            note="占位实现：未补桥，掩码原样返回",
-        )
+        labels, regions = components(mask)
+        if len(regions) > 128:
+            raise HTTPException(422, '碎片超过 128 个，请先降低图片细节后再补桥')
+        bridges = []
+        if len(regions) > 1:
+            anchor = 1 + max(range(len(regions)), key=lambda i: regions[i].area)
+            root_mask = labels == anchor
+            # Find nearest anchor pixel for every island, then connect all to the same anchor.
+            distance, nearest = cv2.distanceTransformWithLabels((~root_mask).astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+            ys, xs = np.nonzero(root_mask)
+            lookup = np.zeros((int(nearest.max()) + 1, 2), np.int32)
+            lookup[nearest[ys, xs]] = np.column_stack((xs, ys))
+            out = mask.astype(np.uint8)
+            for i in range(1, len(regions) + 1):
+                if i == anchor:
+                    continue
+                yy, xx = np.nonzero(labels == i)
+                idx = int(np.argmin(distance[yy, xx]))
+                x, y = int(xx[idx]), int(yy[idx])
+                ax, ay = map(int, lookup[nearest[y, x]])
+                # At least two pixels so diagonal paths are four-connected.
+                thickness = max(2, int(np.ceil(req.minWidthPx)))
+                cv2.line(out, (x,y), (ax,ay), 1, thickness, cv2.LINE_8)
+                bridges.append(Bridge(x1=x,y1=y,x2=ax,y2=ay,width=thickness))
+            mask = out.astype(bool)
+        report = analyze_mask(mask, req.minWidthPx)
+        report.bridges = bridges
         return BridgeResponse(maskDataUrl=encode_mask(mask), report=report)

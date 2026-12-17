@@ -17,11 +17,11 @@ export async function fileToDataUrl(file: File, maxSide = 1024): Promise<string>
   })
 
   const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight))
-  if (scale === 1) return raw
+  if (scale === 1 && raw.length < 24_000_000) return raw
 
   const canvas = document.createElement('canvas')
-  canvas.width = Math.round(img.naturalWidth * scale)
-  canvas.height = Math.round(img.naturalHeight * scale)
+  canvas.width = Math.max(1, Math.round(img.naturalWidth * scale))
+  canvas.height = Math.max(1, Math.round(img.naturalHeight * scale))
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('无法创建 2D 上下文')
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height)

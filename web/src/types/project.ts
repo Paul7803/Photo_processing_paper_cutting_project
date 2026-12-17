@@ -19,10 +19,27 @@ export interface Layer {
   visible: boolean
 }
 
+export interface PhotoGuide {
+  x: number
+  y: number
+  kind: 'keep' | 'remove' | 'eye'
+}
+
 export interface TransformParams {
-  mode: 'silhouette' | 'lineart'
+  frame: 'none' | 'square' | 'circle'
+  mode: 'silhouette' | 'lineart' | 'traditional' | 'feather' | 'architecture'
+  guides: PhotoGuide[]
+  centerSubject: boolean
+  extraction: 'auto' | 'center' | 'whole'
+  ornament: number
+  mirror: 'none' | 'left' | 'right'
+  joinNearby: boolean
+  photoFrame: 'none' | 'circle' | 'double'
+  crescents: boolean
   detail: number
   lineWidth: number
+  backgroundTolerance: number
+  fillHoles: boolean
   hollowRatio: number
   nLayers: number
 }
@@ -120,7 +137,12 @@ export function createEmptyProject(): Project {
 }
 
 export function defaultTransformParams(): TransformParams {
-  return { mode: 'silhouette', detail: 0.5, lineWidth: 1, hollowRatio: 0.3, nLayers: 1 }
+  return {
+    mode: 'traditional', crescents: true, guides: [], centerSubject: true,
+    extraction: 'auto', ornament: 0.55, mirror: 'none', joinNearby: true, photoFrame: 'none',
+    backgroundTolerance: 0.3, fillHoles: true, frame: 'none',
+    detail: 0.5, lineWidth: 1, hollowRatio: 0.3, nLayers: 1,
+  }
 }
 
 // ---------- 后端响应 ----------

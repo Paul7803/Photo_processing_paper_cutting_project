@@ -24,7 +24,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, init)
   if (!res.ok) {
     const text = await res.text().catch(() => '')
-    throw new Error(`${res.status} ${res.statusText} ${text}`.trim())
+    let detail = text
+    try {
+      const body = JSON.parse(text)
+      if (typeof body.detail === 'string') detail = body.detail
+    } catch { /* Proxy errors may be plain text. */ }
+    throw new Error(detail || `${res.status} ${res.statusText}`)
   }
   return (await res.json()) as T
 }

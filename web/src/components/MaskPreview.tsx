@@ -35,7 +35,6 @@ export function MaskPreview({ dataUrl, color, className = '' }: Props) {
     <canvas
       ref={canvasRef}
       className={`bg-[#f5efe6] object-contain ${className}`}
-      style={{ imageRendering: 'pixelated' }}
     />
   )
 }

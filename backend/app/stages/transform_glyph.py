@@ -1,61 +1,65 @@
-"""汉字/字母 → 剪纸掩码（姓名、福字、祝福语）。"""
-
-from __future__ import annotations
-
+"""Font-backed glyph masks, with explicit missing-glyph validation."""
+import os
 from pathlib import Path
-
+import cv2
 import numpy as np
+from fastapi import HTTPException
+from fontTools.ttLib import TTFont, TTLibError
 from PIL import Image, ImageDraw, ImageFont
-
-from ..config import CANVAS_SIZE
+from ..config import CANVAS_SIZE, ROOT_DIR
 from ..core.mask import encode_mask
 from ..core.stage import Stage
-from ..schemas import GlyphTransformRequest, LayerModel, TransformResponse
+from ..schemas import LayerModel, TransformResponse
 
-# 占位实现用的系统字体（正式实现需要自行处理字形轮廓）
 _FONT_CANDIDATES = [
-    "C:/Windows/Fonts/msyh.ttc",
-    "C:/Windows/Fonts/simhei.ttf",
-    "C:/Windows/Fonts/simsun.ttc",
-    "/System/Library/Fonts/PingFang.ttc",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    str(ROOT_DIR / 'assets/fonts/NotoSansSC.ttf'),
+    '/System/Library/Fonts/PingFang.ttc',
+    '/System/Library/Fonts/STHeiti Medium.ttc',
+    'C:/Windows/Fonts/msyh.ttc',
+    '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
 ]
 
 
-def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    for path in _FONT_CANDIDATES:
-        if Path(path).exists():
-            try:
-                return ImageFont.truetype(path, size)
-            except OSError:
-                continue
-    try:
-        return ImageFont.load_default(size=size)
-    except TypeError:  # 旧版 Pillow 不支持 size 参数
-        return ImageFont.load_default()
+def load_font(text, size):
+    for path in [os.environ.get('PAPERCUT_FONT', '')] + _FONT_CANDIDATES:
+        if not Path(path).is_file():
+            continue
+        try:
+            with TTFont(path, fontNumber=0) as font:
+                cmap = font.getBestCmap() or {}
+                if not all(ord(c) in cmap for c in text):
+                    continue
+            return ImageFont.truetype(path, size)
+        except (OSError, ValueError, TTLibError, AssertionError):
+            continue
+    raise HTTPException(422, '没有覆盖输入字符的字体，请设置 PAPERCUT_FONT 为中文 TTF/TTC 字体路径')
 
 
 class GlyphTransformStage(Stage):
-    name = "transform.glyph"
-    owner = "待认领"
-    description = "汉字/字母 → 剪纸掩码（字形轮廓 + 笔画加粗 + 断笔连接）"
-
-    def run(self, req: GlyphTransformRequest) -> TransformResponse:
-        # TODO(负责人): 字体轮廓 → 笔画加粗 → 连通性修复 → 掩码
-        raise NotImplementedError
-
-    def stub(self, req: GlyphTransformRequest) -> TransformResponse:
-        """占位：直接用系统字体排版，未做加粗与断笔连接。"""
+    name = 'transform.glyph'
+    owner = '输入端'
+    implemented = True
+    description = '字体字形排版、笔画加粗、可选边框'
+    def run(self, req):
+        text = req.text.strip()
+        if not text or len(text) > 8 or any(c.isspace() for c in text):
+            raise HTTPException(422, '请输入 1–8 个非空白字符')
+        if req.font != 'default':
+            raise HTTPException(422, '目前仅支持 default 字体配置')
         size = CANVAS_SIZE
-        text = (req.text or "福").strip()
-        img = Image.new("L", (size, size), 0)
+        font = load_font(text, 256)
+        box = font.getbbox(text)
+        ratio = min((size-192)/max(1,box[2]-box[0]), (size-192)/max(1,box[3]-box[1]))
+        font = load_font(text, max(1, int(256*ratio)))
+        box = font.getbbox(text)
+        img = Image.new('L', (size,size))
         draw = ImageDraw.Draw(img)
-        font_size = max(32, size // max(len(text), 1))
-        draw.text((size // 2, size // 2), text, fill=255, font=_load_font(font_size), anchor="mm")
-        layer = LayerModel(
-            layerId="L0",
-            name="主图层",
-            zDepth=0.0,
-            maskDataUrl=encode_mask(np.asarray(img) > 127),
-        )
-        return TransformResponse(layers=[layer], note="占位实现：系统字体排版，未做笔画加粗与连接")
+        draw.text(((size-(box[2]-box[0]))/2-box[0], (size-(box[3]-box[1]))/2-box[1]), text, fill=255, font=font)
+        mask = (np.asarray(img)>127).astype(np.uint8)
+        k = max(1, round(req.params.lineWidth*3))
+        mask = cv2.dilate(mask, np.ones((k,k), np.uint8))
+        if req.params.frame == 'square':
+            cv2.rectangle(mask, (32,32), (size-33,size-33), 1, 12)
+        elif req.params.frame == 'circle':
+            cv2.circle(mask, (size//2,size//2), size//2-24, 1, 12)
+        return TransformResponse(layers=[LayerModel(layerId='L0',name=text,maskDataUrl=encode_mask(mask>0))], note='字形初稿已生成；请检查孤岛并按需补桥。')

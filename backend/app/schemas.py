@@ -25,13 +25,32 @@ class LayerModel(BaseModel):
     visible: bool = True
 
 
+class PhotoGuide(BaseModel):
+    """位置按原图宽高归一化，避免预览缩放影响分割。"""
+
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    kind: Literal["keep", "remove", "eye"]
+
+
 class TransformParams(BaseModel):
     """生成/变换参数。前端滑块直接映射到这些字段。"""
 
-    mode: Literal["silhouette", "lineart"] = "silhouette"
+    frame: Literal["none", "square", "circle"] = "none"
+    mode: Literal["silhouette", "lineart", "traditional", "feather", "architecture"] = "silhouette"
+    crescents: bool = True
+    guides: list[PhotoGuide] = Field(default_factory=list, max_length=64)
+    centerSubject: bool = True
+    extraction: Literal["auto", "center", "whole"] = "auto"
+    ornament: float = Field(.55, ge=0, le=1)
+    mirror: Literal["none", "left", "right"] = "none"
+    joinNearby: bool = True
+    photoFrame: Literal["none", "circle", "double"] = "none"
     detail: float = Field(0.5, ge=0.0, le=1.0, description="细节层级")
     lineWidth: float = Field(1.0, ge=0.1, le=5.0, description="线条粗细倍率")
-    hollowRatio: float = Field(0.3, ge=0.0, le=1.0, description="镂空比例")
+    backgroundTolerance: float = Field(0.3, ge=0.0, le=1.0)
+    fillHoles: bool = True
+    hollowRatio: float = Field(0.3, ge=0.0, le=1.0, description="旧参数，保留兼容；剪影改用 backgroundTolerance")
     nLayers: int = Field(1, ge=1, le=8, description="输出层数（>1 时用于纸雕灯箱）")
 
 
@@ -104,12 +123,12 @@ class FoldUnfoldResponse(BaseModel):
 
 class AnalyzeRequest(BaseModel):
     maskDataUrl: str
-    minWidthPx: float = 6.0
+    minWidthPx: float = Field(6.0, ge=1, le=40)
 
 
 class BridgeRequest(BaseModel):
     maskDataUrl: str
-    minWidthPx: float = 6.0
+    minWidthPx: float = Field(6.0, ge=1, le=40)
 
 
 class BridgeResponse(BaseModel):

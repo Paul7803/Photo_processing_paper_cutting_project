@@ -6,7 +6,7 @@
  */
 
 import { create } from 'zustand'
-import { createEmptyProject, type Layer, type OpEntry, type Project } from '../types/project'
+import { createEmptyProject, defaultTransformParams, type SourceKind, type TransformParams, type Layer, type OpEntry, type Project } from '../types/project'
 
 export type StepId = 'input' | 'transform' | 'workbench' | 'showcase' | 'export'
 
@@ -20,7 +20,23 @@ export const STEPS: { id: StepId; label: string; hint: string }[] = [
 
 const MAX_HISTORY = 30
 
+interface InputDraft {
+  kind: SourceKind
+  imageUrl: string
+  imageName: string
+  prompt: string
+  glyph: string
+  params: TransformParams
+}
+
+const createInputDraft = (): InputDraft => ({
+  kind: 'photo', imageUrl: '', imageName: '', prompt: '', glyph: '福',
+  params: defaultTransformParams(),
+})
+
 interface ProjectState {
+  inputDraft: InputDraft
+  setInputDraft: (patch: Partial<InputDraft>) => void
   step: StepId
   project: Project
   past: Project[]
@@ -41,6 +57,8 @@ interface ProjectState {
 }
 
 export const useProject = create<ProjectState>((set, get) => ({
+  inputDraft: createInputDraft(),
+  setInputDraft: (patch) => set((s) => ({ inputDraft: { ...s.inputDraft, ...patch } })),
   step: 'input',
   project: createEmptyProject(),
   past: [],
@@ -109,7 +127,7 @@ export const useProject = create<ProjectState>((set, get) => ({
   setBusy: (busy) => set({ busy }),
   setError: (error) => set({ error }),
 
-  reset: () => set({ project: createEmptyProject(), past: [], future: [], step: 'input' }),
+  reset: () => set({ inputDraft: createInputDraft(), project: createEmptyProject(), past: [], future: [], step: 'input' }),
 }))
 
 /** 取当前活动图层（没有图层时返回 null）。 */
