@@ -202,6 +202,7 @@ export function punchHole(
   cy: number,
   shape: PunchShape,
   size: number,
+  angleDeg = 0,
 ): void {
   const safeSize = Math.max(4, size)
   const r = safeSize / 2
@@ -242,10 +243,15 @@ export function punchHole(
     return
   }
 
-  // crescent 月牙：外圆减去偏移内圆
+  // crescent 月牙：外圆减去偏移内圆（支持按 angleDeg 旋转朝向）
   const r2 = r * r
-  const innerCx = cx + 0.42 * r
-  const innerCy = cy - 0.08 * r
+  const rad = (angleDeg * Math.PI) / 180
+  const cosA = Math.cos(rad)
+  const sinA = Math.sin(rad)
+  const offX = 0.42 * r
+  const offY = -0.08 * r
+  const innerCx = cx + offX * cosA - offY * sinA
+  const innerCy = cy + offX * sinA + offY * cosA
   const innerR2 = (0.82 * r) * (0.82 * r)
   for (let y = minY; y <= maxY; y++) {
     const dy = y - cy
@@ -264,6 +270,7 @@ export function punchHole(
 
 /**
  * 传统剪纸纹样印章（锯齿纹 / 月牙纹 / 圆点纹 / 云纹），在纸面镂空（置 0）。
+ * 支持任意 angleDeg（顺时针，度）矢量级旋转，无重采样失真。
  */
 export function stampPattern(
   mask: Uint8Array,
@@ -274,19 +281,27 @@ export function stampPattern(
   pattern: StampPattern,
   size: number,
   density: number,
+  angleDeg = 0,
 ): void {
   const s = Math.max(8, size)
   const d = Math.max(1, Math.min(10, Math.round(density)))
+  const rad = (angleDeg * Math.PI) / 180
+  const cosA = Math.cos(rad)
+  const sinA = Math.sin(rad)
+  const rotPt = (lx: number, ly: number): MaskPoint => ({
+    x: cx + lx * cosA - ly * sinA,
+    y: cy + lx * sinA + ly * cosA,
+  })
 
   if (pattern === 'sawtooth') {
-    // 锯齿纹：沿水平方向排列的等腰三角镂空齿列
+    // 锯齿纹：沿局部水平方向排列的等腰三角镂空齿列
     const count = d + 2
     const step = s / count
     const toothHalfW = step * 0.36
     const toothH = Math.max(4, s * 0.36)
-    const startX = cx - s / 2 + step / 2
-    const baseY = cy + toothH / 2
-    const tipY = cy - toothH / 2
+    const startX = -s / 2 + step / 2
+    const baseY = toothH / 2
+    const tipY = -toothH / 2
 
     for (let i = 0; i < count; i++) {
       const tx = startX + i * step
@@ -294,11 +309,7 @@ export function stampPattern(
         mask,
         width,
         height,
-        [
-          { x: tx, y: tipY },
-          { x: tx - toothHalfW, y: baseY },
-          { x: tx + toothHalfW, y: baseY },
-        ],
+        [rotPt(tx, tipY), rotPt(tx - toothHalfW, baseY), rotPt(tx + toothHalfW, baseY)],
         HOLE,
       )
     }
@@ -308,7 +319,7 @@ export function stampPattern(
   if (pattern === 'crescent') {
     // 月牙纹：1 个时为单枚大月牙，多个时沿圆弧对称排布
     if (d === 1) {
-      punchHole(mask, width, height, cx, cy, 'crescent', s)
+      punchHole(mask, width, height, cx, cy, 'crescent', s, angleDeg)
       return
     }
     const count = d + 1
@@ -316,9 +327,8 @@ export function stampPattern(
     const subSize = Math.max(6, (s * 0.55) / Math.sqrt(d))
     for (let i = 0; i < count; i++) {
       const a = -Math.PI * 0.75 + (i / (count - 1)) * Math.PI * 1.5
-      const px = cx + Math.cos(a) * orbitR
-      const py = cy + Math.sin(a) * orbitR
-      punchHole(mask, width, height, px, py, 'crescent', subSize)
+      const p = rotPt(Math.cos(a) * orbitR, Math.sin(a) * orbitR)
+      punchHole(mask, width, height, p.x, p.y, 'crescent', subSize, angleDeg)
     }
     return
   }
@@ -330,7 +340,7 @@ export function stampPattern(
     const ringCount = d + 3
     const ringR = s * 0.36
     for (let i = 0; i < ringCount; i++) {
-      const a = (2 * Math.PI * i) / ringCount
+      const a = (2 * Math.PI * i) / ringCount + rad
       drawDisc(
         mask,
         width,
@@ -356,28 +366,24 @@ export function stampPattern(
       const t = i / steps
       const theta = dir * t * turns * 2 * Math.PI
       const r = maxR * (1 - t * 0.85)
-      pts.push({
-        x: ox + Math.cos(theta) * r,
-        y: oy + Math.sin(theta) * r,
-      })
+      pts.push(rotPt(ox + Math.cos(theta) * r, oy + Math.sin(theta) * r))
     }
     drawPolyline(mask, width, height, pts, strokeR, HOLE)
   }
 
   // 左右对称双卷 + 顶部连接云弧
   const offset = s * 0.24
-  drawSpiral(cx - offset, cy + s * 0.06, 1)
-  drawSpiral(cx + offset, cy + s * 0.06, -1)
+  drawSpiral(-offset, s * 0.06, 1)
+  drawSpiral(offset, s * 0.06, -1)
 
   const archPts: MaskPoint[] = []
   const archSteps = 20
   for (let i = 0; i <= archSteps; i++) {
     const t = i / archSteps
     const a = Math.PI + t * Math.PI
-    archPts.push({
-      x: cx + Math.cos(a) * (offset + maxR * 0.35),
-      y: cy - s * 0.02 + Math.sin(a) * (s * 0.26),
-    })
+    archPts.push(
+      rotPt(Math.cos(a) * (offset + maxR * 0.35), -s * 0.02 + Math.sin(a) * (s * 0.26)),
+    )
   }
   drawPolyline(mask, width, height, archPts, strokeR, HOLE)
 }
@@ -392,27 +398,287 @@ export function normalizeFoldN(n: number): number {
   return 16
 }
 
-/**
- * 计算点 (x, y) 相对于画布中心的角度（以正上方 -π/2 为 0 起点，顺时针 [0, 2π)）。
- */
-function angleFromTop(dx: number, dy: number): number {
-  let a = Math.atan2(dy, dx) + Math.PI / 2
-  if (a < 0) a += 2 * Math.PI
-  if (a >= 2 * Math.PI) a -= 2 * Math.PI
+const TWO_PI = Math.PI * 2
+const CREASE_EPS = 1e-6
+
+/** 计算折叠主扇区的起始射线角（弧度，默认从正上方 -π/2 顺时针偏移 angleDeg 度）。 */
+export function foldStartAngleRad(angleDeg = 0): number {
+  return -Math.PI / 2 + (angleDeg * Math.PI) / 180
+}
+
+/** 计算点 (dx, dy) 相对起始射线角 startAngle 的顺时针夹角，归一化到 [0, 2π)。 */
+function angleFromStart(dx: number, dy: number, startAngle: number): number {
+  let a = (Math.atan2(dy, dx) - startAngle) % TWO_PI
+  if (a < 0) a += TWO_PI
+  if (a >= TWO_PI) a -= TWO_PI
   return a
 }
 
 /**
+ * 计算点 (x, y) 相对于画布中心的角度（以正上方 -π/2 为 0 起点，顺时针 [0, 2π)）。
+ */
+function angleFromTop(dx: number, dy: number): number {
+  return angleFromStart(dx, dy, -Math.PI / 2)
+}
+
+/** 判断点 (dx, dy) 是否位于闭主扇区 [startAngle, startAngle + sectorAngle] 内。 */
+function isInPrimarySector(
+  dx: number,
+  dy: number,
+  sectorAngle: number,
+  startAngle = -Math.PI / 2,
+): boolean {
+  if (dx * dx + dy * dy <= 1) return true
+  const a = angleFromStart(dx, dy, startAngle)
+  return a <= sectorAngle + CREASE_EPS || a >= TWO_PI - CREASE_EPS
+}
+
+/** 判断画布像素点 (x, y) 是否落在当前旋转后的可用折叠扇区内。 */
+export function isPointInFoldSector(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  rawN: number,
+  angleDeg = 0,
+): boolean {
+  const n = normalizeFoldN(rawN)
+  const sectorAngle = TWO_PI / n
+  const startAngle = foldStartAngleRad(angleDeg)
+  const cx = (width - 1) / 2
+  const cy = (height - 1) / 2
+  return isInPrimarySector(x - cx, y - cy, sectorAngle, startAngle)
+}
+
+/**
+ * 将主扇区内的一个点按 D_n 群对称映射到全部 n 个扇区（偶数扇区旋转、奇数扇区沿折痕镜像）。
+ * 用于在折叠状态下实时绘制所有透明扇区的预览路径/连接线。
+ */
+export function mapPointToFoldSectors(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  rawN: number,
+  angleDeg = 0,
+): MaskPoint[] {
+  const n = normalizeFoldN(rawN)
+  const sectorAngle = TWO_PI / n
+  const startAngle = foldStartAngleRad(angleDeg)
+  const cx = (width - 1) / 2
+  const cy = (height - 1) / 2
+  const dx = x - cx
+  const dy = y - cy
+  const r = Math.hypot(dx, dy)
+  if (r < 1e-6) {
+    return Array.from({ length: n }, () => ({ x, y }))
+  }
+  const phi = angleFromStart(dx, dy, startAngle)
+  const out: MaskPoint[] = []
+  for (let k = 0; k < n; k++) {
+    const a = k % 2 === 0 ? startAngle + k * sectorAngle + phi : startAngle + (k + 1) * sectorAngle - phi
+    out.push({
+      x: cx + r * Math.cos(a),
+      y: cy + r * Math.sin(a),
+    })
+  }
+  return out
+}
+
+/**
+ * 在折叠状态下，将画布上某次操作（由 drawFootprint 向二值足迹缓冲写入 255 表示受影响像素）
+ * 严格限定在可用主扇区内，并通过逆向映射对称同步写入全部 n 个扇区（写入目标值 targetValue）。
+ *
+ * - 未被本次操作触及的像素保持原状（不会破坏透明扇区原本的图案）；
+ * - 仅遍历受影响足迹映射到各扇区的紧凑包围盒，拖拽画笔/橡皮也能保持极高帧率；
+ * - 逆向映射 + 主扇区内归一化双线性采样确保折痕与对角线处零空洞、零裂缝。
+ */
+export function applyFoldedSymmetryEdit(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  rawN: number,
+  angleDeg: number,
+  targetValue: 0 | 255,
+  drawFootprint: (footprint: Uint8Array) => void,
+): boolean {
+  const n = normalizeFoldN(rawN)
+  const sectorAngle = TWO_PI / n
+  const startAngle = foldStartAngleRad(angleDeg)
+  const cx = (width - 1) / 2
+  const cy = (height - 1) / 2
+
+  const footprint = new Uint8Array(width * height)
+  drawFootprint(footprint)
+
+  // 裁剪足迹到可用主扇区，并计算主扇区内受影响像素的紧凑包围盒
+  let minX = width
+  let maxX = -1
+  let minY = height
+  let maxY = -1
+  for (let y = 0; y < height; y++) {
+    const dy = y - cy
+    const row = y * width
+    for (let x = 0; x < width; x++) {
+      if (footprint[row + x] <= 127) continue
+      if (!isInPrimarySector(x - cx, dy, sectorAngle, startAngle)) {
+        footprint[row + x] = 0
+        continue
+      }
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
+    }
+  }
+
+  if (maxX < minX || maxY < minY) return false
+
+  // 计算主扇区受影响包围盒 4 个角点（加 2px 安全边距）映射到每个扇区后的紧凑包围盒
+  const padMinX = Math.max(0, minX - 2)
+  const padMaxX = Math.min(width - 1, maxX + 2)
+  const padMinY = Math.max(0, minY - 2)
+  const padMaxY = Math.min(height - 1, maxY + 2)
+  const corners: MaskPoint[] = [
+    { x: padMinX, y: padMinY },
+    { x: padMaxX, y: padMinY },
+    { x: padMinX, y: padMaxY },
+    { x: padMaxX, y: padMaxY },
+  ]
+  const includesCenter =
+    padMinX <= cx && cx <= padMaxX && padMinY <= cy && cy <= padMaxY
+
+  // 对每个扇区单独做紧凑逆向映射，避免全图扫描同时防止跨扇区遗漏
+  for (let k = 0; k < n; k++) {
+    let bMinX = Infinity
+    let bMaxX = -Infinity
+    let bMinY = Infinity
+    let bMaxY = -Infinity
+
+    if (includesCenter) {
+      // 包围盒跨过画布中心时，径向展开最大半径即可覆盖全部受影响区域
+      const maxR = Math.ceil(
+        Math.max(
+          Math.hypot(padMinX - cx, padMinY - cy),
+          Math.hypot(padMaxX - cx, padMinY - cy),
+          Math.hypot(padMinX - cx, padMaxY - cy),
+          Math.hypot(padMaxX - cx, padMaxY - cy),
+        ),
+      ) + 2
+      bMinX = Math.max(0, Math.floor(cx - maxR))
+      bMaxX = Math.min(width - 1, Math.ceil(cx + maxR))
+      bMinY = Math.max(0, Math.floor(cy - maxR))
+      bMaxY = Math.min(height - 1, Math.ceil(cy + maxR))
+    } else {
+      for (const c of corners) {
+        const mapped = mapPointToFoldSectors(c.x, c.y, width, height, n, angleDeg)[k]
+        if (mapped.x < bMinX) bMinX = mapped.x
+        if (mapped.x > bMaxX) bMaxX = mapped.x
+        if (mapped.y < bMinY) bMinY = mapped.y
+        if (mapped.y > bMaxY) bMaxY = mapped.y
+      }
+      // 弧线外凸补偿：取最大角点半径与包围盒边中点一起纳入，防止圆弧外缘被切角
+      const midTop = mapPointToFoldSectors((padMinX + padMaxX) / 2, padMinY, width, height, n, angleDeg)[k]
+      const midBot = mapPointToFoldSectors((padMinX + padMaxX) / 2, padMaxY, width, height, n, angleDeg)[k]
+      const midL = mapPointToFoldSectors(padMinX, (padMinY + padMaxY) / 2, width, height, n, angleDeg)[k]
+      const midR = mapPointToFoldSectors(padMaxX, (padMinY + padMaxY) / 2, width, height, n, angleDeg)[k]
+      for (const m of [midTop, midBot, midL, midR]) {
+        if (m.x < bMinX) bMinX = m.x
+        if (m.x > bMaxX) bMaxX = m.x
+        if (m.y < bMinY) bMinY = m.y
+        if (m.y > bMaxY) bMaxY = m.y
+      }
+      bMinX = Math.max(0, Math.floor(bMinX) - 2)
+      bMaxX = Math.min(width - 1, Math.ceil(bMaxX) + 2)
+      bMinY = Math.max(0, Math.floor(bMinY) - 2)
+      bMaxY = Math.min(height - 1, Math.ceil(bMaxY) + 2)
+    }
+
+    // 针对第 k 个扇区直接构造逆向角度映射（避免重复计算其它扇区）
+    for (let y = bMinY; y <= bMaxY; y++) {
+      const dy = y - cy
+      const row = y * width
+      for (let x = bMinX; x <= bMaxX; x++) {
+        const dx = x - cx
+        const r = Math.hypot(dx, dy)
+        if (r < 0.5) {
+          if (footprint[row + x] > 127) mask[row + x] = targetValue
+          continue
+        }
+
+        const theta = angleFromStart(dx, dy, startAngle)
+        const secIdx = Math.min(n - 1, Math.floor(theta / sectorAngle))
+        // 只在当前遍历的扇区（或紧邻折痕边界处）采样，避免跨区重复无谓采样
+        if (secIdx !== k && !includesCenter) {
+          const distToLower = Math.abs(theta - k * sectorAngle)
+          const distToUpper = Math.abs(theta - (k + 1) * sectorAngle)
+          const wrapDist = k === 0 ? TWO_PI - theta : k === n - 1 ? theta : Infinity
+          if (Math.min(distToLower, distToUpper, wrapDist) > 0.05) continue
+        }
+
+        const local = theta - secIdx * sectorAngle
+        const phi = secIdx % 2 === 0 ? local : sectorAngle - local
+        const srcAngle = startAngle + phi
+
+        const sx = cx + r * Math.cos(srcAngle)
+        const sy = cy + r * Math.sin(srcAngle)
+        if (sx < padMinX - 1 || sx > padMaxX + 1 || sy < padMinY - 1 || sy > padMaxY + 1) continue
+
+        const x0 = Math.floor(sx)
+        const y0 = Math.floor(sy)
+        const fx = sx - x0
+        const fy = sy - y0
+
+        let validWeight = 0
+        let hitWeight = 0
+        for (let j = 0; j <= 1; j++) {
+          const iy = y0 + j
+          const wy = j === 0 ? 1 - fy : fy
+          if (wy <= 0) continue
+          const sdy = iy - cy
+          for (let i = 0; i <= 1; i++) {
+            const ix = x0 + i
+            const wx = i === 0 ? 1 - fx : fx
+            const w = wx * wy
+            if (w <= 0) continue
+            if (!isInPrimarySector(ix - cx, sdy, sectorAngle, startAngle)) continue
+            validWeight += w
+            if (ix >= 0 && ix < width && iy >= 0 && iy < height && footprint[iy * width + ix] > 127) {
+              hitWeight += w
+            }
+          }
+        }
+
+        if (validWeight > 1e-6) {
+          if (hitWeight / validWeight >= 0.5) {
+            mask[row + x] = targetValue
+          }
+        } else {
+          const rx = Math.round(sx)
+          const ry = Math.round(sy)
+          if (rx >= 0 && rx < width && ry >= 0 && ry < height && footprint[ry * width + rx] > 127) {
+            mask[row + x] = targetValue
+          }
+        }
+      }
+    }
+    if (includesCenter) break
+  }
+
+  return true
+}
+
+/**
  * 折叠操作（fold.fold）：
- * 按 D_n 群把画布收拢到主扇区 [0, 2π/n)（从正上方顺时针展开）。
+ * 按 D_n 群把画布收拢到闭主扇区 [0, 2π/n]（从正上方顺时针展开，保留折痕上的像素）。
  * - 若当前画布已有纸面内容，则仅保留主扇区内的掩码，其余区域置 0；
  * - 若当前画布全空，则自动在主扇区内铺满一张新纸，方便直接“从零折纸裁剪”。
  */
 export function foldToSector(mask: Uint8Array, width: number, height: number, rawN: number): void {
   const n = normalizeFoldN(rawN)
-  const sectorAngle = (2 * Math.PI) / n
-  const cx = width / 2
-  const cy = height / 2
+  const sectorAngle = TWO_PI / n
+  const cx = (width - 1) / 2
+  const cy = (height - 1) / 2
   const maxR = Math.min(width, height) * 0.48
   const maxR2 = maxR * maxR
 
@@ -429,12 +695,11 @@ export function foldToSector(mask: Uint8Array, width: number, height: number, ra
     const row = y * width
     for (let x = 0; x < width; x++) {
       const dx = x - cx
-      const r2 = dx * dx + dy * dy
-      const inSector = r2 <= 1 || angleFromTop(dx, dy) < sectorAngle
+      const inSector = isInPrimarySector(dx, dy, sectorAngle)
       if (!inSector) {
         mask[row + x] = HOLE
       } else if (!hasPaper) {
-        mask[row + x] = r2 <= maxR2 ? PAPER : HOLE
+        mask[row + x] = dx * dx + dy * dy <= maxR2 ? PAPER : HOLE
       }
     }
   }
@@ -442,19 +707,22 @@ export function foldToSector(mask: Uint8Array, width: number, height: number, ra
 
 /**
  * 对称展开操作（fold.unfold）：
- * 按 D_n 群对主扇区 [0, 2π/n) 做 n 折旋转 + 交替镜像展开（逆向映射 + 最近邻二值重采样）。
- * 相邻扇区在每条折痕处严格镜面对称，无空洞、无模糊。
+ * 按 D_n 群对主扇区 [0, 2π/n] 做 n 折旋转 + 交替镜像展开。
+ * 采样时仅对落在主扇区内的邻域像素做归一化双线性插值，确保扇区外被折叠清空的区域不会渗入折痕，
+ * 从而彻底避免 4/8/16 折展开后在对角线或折痕处出现空白裂缝。
  */
 export function unfoldFromSector(
   mask: Uint8Array,
   width: number,
   height: number,
   rawN: number,
+  angleDeg = 0,
 ): void {
   const n = normalizeFoldN(rawN)
-  const sectorAngle = (2 * Math.PI) / n
-  const cx = width / 2
-  const cy = height / 2
+  const sectorAngle = TWO_PI / n
+  const startAngle = foldStartAngleRad(angleDeg)
+  const cx = (width - 1) / 2
+  const cy = (height - 1) / 2
   const src = new Uint8Array(mask)
 
   for (let y = 0; y < height; y++) {
@@ -464,23 +732,58 @@ export function unfoldFromSector(
       const dx = x - cx
       const r = Math.hypot(dx, dy)
       if (r < 0.5) {
-        mask[row + x] = src[row + x]
+        mask[row + x] = src[row + x] > 127 ? PAPER : HOLE
         continue
       }
 
-      const theta = angleFromTop(dx, dy)
+      const theta = angleFromStart(dx, dy, startAngle)
       const k = Math.min(n - 1, Math.floor(theta / sectorAngle))
       const local = theta - k * sectorAngle
       // 偶数扇区正向映射，奇数扇区沿折痕镜像映射
       const phi = k % 2 === 0 ? local : sectorAngle - local
-      const srcAngle = phi - Math.PI / 2
+      const srcAngle = startAngle + phi
 
-      const sx = Math.round(cx + r * Math.cos(srcAngle))
-      const sy = Math.round(cy + r * Math.sin(srcAngle))
-      if (sx >= 0 && sx < width && sy >= 0 && sy < height) {
-        mask[row + x] = src[sy * width + sx] > 127 ? PAPER : HOLE
-      } else {
+      const sx = cx + r * Math.cos(srcAngle)
+      const sy = cy + r * Math.sin(srcAngle)
+
+      if (sx < -1 || sx > width || sy < -1 || sy > height) {
         mask[row + x] = HOLE
+        continue
+      }
+
+      const x0 = Math.floor(sx)
+      const y0 = Math.floor(sy)
+      const fx = sx - x0
+      const fy = sy - y0
+
+      let validWeight = 0
+      let paperWeight = 0
+
+      for (let j = 0; j <= 1; j++) {
+        const iy = y0 + j
+        const wy = j === 0 ? 1 - fy : fy
+        if (wy <= 0) continue
+        const sdy = iy - cy
+        for (let i = 0; i <= 1; i++) {
+          const ix = x0 + i
+          const wx = i === 0 ? 1 - fx : fx
+          const w = wx * wy
+          if (w <= 0) continue
+          if (!isInPrimarySector(ix - cx, sdy, sectorAngle, startAngle)) continue
+          validWeight += w
+          if (ix >= 0 && ix < width && iy >= 0 && iy < height && src[iy * width + ix] > 127) {
+            paperWeight += w
+          }
+        }
+      }
+
+      if (validWeight > 1e-6) {
+        mask[row + x] = paperWeight / validWeight >= 0.5 ? PAPER : HOLE
+      } else {
+        const rx = Math.round(sx)
+        const ry = Math.round(sy)
+        mask[row + x] =
+          rx >= 0 && rx < width && ry >= 0 && ry < height && src[ry * width + rx] > 127 ? PAPER : HOLE
       }
     }
   }

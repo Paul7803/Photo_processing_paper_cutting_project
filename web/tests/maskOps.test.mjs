@@ -2,11 +2,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  applyFoldedSymmetryEdit,
   drawDisc,
+  foldToSector,
+  isPointInFoldSector,
+  mapPointToFoldSectors,
   rotateMask,
   RotationOriginTracker,
+  stampPattern,
   translateMask,
+  unfoldFromSector,
 } from '../src/canvas/maskOps.ts'
+import { createPaperShapeMask } from '../src/canvas/paperShapes.ts'
 
 function countPaper(mask) {
   let n = 0
@@ -143,4 +150,151 @@ test('translateMask shifts pixels cleanly and clips out-of-bounds areas', () => 
   assert.equal(m[7 * w + 15], 255)
   assert.equal(m[10 * w + 10], 0)
   assert.equal(countPaper(m), 1)
+})
+
+test('foldToSector + unfoldFromSector leaves no blank diagonal or crease gaps on square and circle', () => {
+  const size = 256
+
+  // 正方形本身具备 D_4 / D_8（2、4、8 折）对称性：折叠再展开应逐像素还原，无对角线或中轴空白裂缝
+  const square = createPaperShapeMask('square', size, { scale: 0.84 })
+  for (const n of [2, 4, 8]) {
+    const work = new Uint8Array(square.mask)
+    foldToSector(work, size, size, n)
+    unfoldFromSector(work, size, size, n)
+    assert.equal(
+      diffPixels(work, square.mask),
+      0,
+      `square fold+unfold with n=${n} produced ${diffPixels(work, square.mask)} mismatched pixels`,
+    )
+  }
+
+  // 圆形具备任意折数对称性：2 / 4 / 8 / 16 折展开后内部（含所有折痕与对角线）不得出现任何镂空缝隙
+  const circle = createPaperShapeMask('circle', size, { scale: 0.84 })
+  const cx = (size - 1) / 2
+  const cy = (size - 1) / 2
+  const innerR2 = ((size / 2) * 0.84 - 2) ** 2
+  for (const n of [2, 4, 8, 16]) {
+    const work = new Uint8Array(circle.mask)
+    foldToSector(work, size, size, n)
+    unfoldFromSector(work, size, size, n)
+    let holes = 0
+    for (let y = 0; y < size; y++) {
+      const dy = y - cy
+      for (let x = 0; x < size; x++) {
+        const dx = x - cx
+        if (dx * dx + dy * dy <= innerR2 && work[y * size + x] !== 255) holes++
+      }
+    }
+    assert.equal(holes, 0, `circle fold+unfold with n=${n} left ${holes} crease gap pixels`)
+  }
+})
+
+test('foldToSector + unfoldFromSector mirrors intentional cutouts placed on the 45-degree diagonal', () => {
+  const size = 256
+  const square = createPaperShapeMask('square', size, { scale: 0.84 })
+  const work = new Uint8Array(square.mask)
+  foldToSector(work, size, size, 8)
+  // 在主扇区 45° 对角线折痕上挖一个半径 10px 的圆洞
+  const cx = (size - 1) / 2
+  const cy = (size - 1) / 2
+  drawDisc(work, size, size, cx + 40, cy - 40, 10, 0)
+  unfoldFromSector(work, size, size, 8)
+
+  // 四条对角线对称位置都应被镂空，而对角线未挖洞的更远处仍保持完整纸面
+  for (const [sx, sy] of [
+    [cx + 40, cy - 40],
+    [cx + 40, cy + 40],
+    [cx - 40, cy + 40],
+    [cx - 40, cy - 40],
+  ]) {
+    assert.equal(work[Math.round(sy) * size + Math.round(sx)], 0)
+  }
+  for (const [sx, sy] of [
+    [cx + 80, cy - 80],
+    [cx + 80, cy + 80],
+    [cx - 80, cy + 80],
+    [cx - 80, cy - 80],
+  ]) {
+    assert.equal(work[Math.round(sy) * size + Math.round(sx)], 255)
+  }
+})
+
+test('isPointInFoldSector rotates active sector together with fold angleDeg', () => {
+  const size = 256
+  const cx = (size - 1) / 2
+  const cy = (size - 1) / 2
+  // 22.5° 方向（主扇区 [0°, 45°] 正中）与 67.5° 方向（[45°, 90°] 正中）
+  const p22 = { x: cx + 60 * Math.sin((22.5 * Math.PI) / 180), y: cy - 60 * Math.cos((22.5 * Math.PI) / 180) }
+  const p67 = { x: cx + 60 * Math.sin((67.5 * Math.PI) / 180), y: cy - 60 * Math.cos((67.5 * Math.PI) / 180) }
+
+  // 初始 angleDeg=0：22.5° 在可用扇区内，67.5° 在锁定扇区内
+  assert.equal(isPointInFoldSector(p22.x, p22.y, size, size, 8, 0), true)
+  assert.equal(isPointInFoldSector(p67.x, p67.y, size, size, 8, 0), false)
+
+  // 顺时针旋转 +45° 后：可用扇区旋转至 [45°, 90°]，67.5° 变为可用、22.5° 变为不可用
+  assert.equal(isPointInFoldSector(p22.x, p22.y, size, size, 8, 45), false)
+  assert.equal(isPointInFoldSector(p67.x, p67.y, size, size, 8, 45), true)
+})
+
+test('applyFoldedSymmetryEdit ignores edits outside active sector and mirrors in-sector edits to all n sectors', () => {
+  const size = 256
+  const cx = (size - 1) / 2
+  const cy = (size - 1) / 2
+  const square = createPaperShapeMask('square', size, { scale: 0.84 })
+
+  // 1) 在非主扇区（左侧 -90° 位置）尝试操作，应无任何反应
+  const untouched = new Uint8Array(square.mask)
+  const ignored = applyFoldedSymmetryEdit(untouched, size, size, 8, 0, 0, (fp) => {
+    drawDisc(fp, size, size, cx - 60, cy, 10, 255)
+  })
+  assert.equal(ignored, false)
+  assert.equal(diffPixels(untouched, square.mask), 0)
+
+  // 2) 在 8 折主扇区（22.5° 方向）挖一个半径 10px 的圆洞，全部 8 个对称位置都应同步出现镂空
+  const work = new Uint8Array(square.mask)
+  const hit = { x: cx + 60 * Math.sin((22.5 * Math.PI) / 180), y: cy - 60 * Math.cos((22.5 * Math.PI) / 180) }
+  const applied = applyFoldedSymmetryEdit(work, size, size, 8, 0, 0, (fp) => {
+    drawDisc(fp, size, size, hit.x, hit.y, 10, 255)
+  })
+  assert.equal(applied, true)
+
+  const mirroredCenters = mapPointToFoldSectors(hit.x, hit.y, size, size, 8, 0)
+  assert.equal(mirroredCenters.length, 8)
+  for (const pt of mirroredCenters) {
+    assert.equal(work[Math.round(pt.y) * size + Math.round(pt.x)], 0)
+  }
+  // 中心未操作区域保持纸面完好
+  assert.equal(work[Math.round(cy) * size + Math.round(cx)], 255)
+
+  // 3) 旋转可用扇区 +45° 后，在 [45°, 90°] 扇区内挖洞也能正确同步到全部 8 折
+  const rotatedWork = new Uint8Array(square.mask)
+  const rotHit = { x: cx + 60 * Math.sin((67.5 * Math.PI) / 180), y: cy - 60 * Math.cos((67.5 * Math.PI) / 180) }
+  const rotApplied = applyFoldedSymmetryEdit(rotatedWork, size, size, 8, 45, 0, (fp) => {
+    drawDisc(fp, size, size, rotHit.x, rotHit.y, 8, 255)
+  })
+  assert.equal(rotApplied, true)
+  for (const pt of mapPointToFoldSectors(rotHit.x, rotHit.y, size, size, 8, 45)) {
+    assert.equal(rotatedWork[Math.round(pt.y) * size + Math.round(pt.x)], 0)
+  }
+})
+
+test('stampPattern supports arbitrary rotation angles across all four traditional patterns', () => {
+  const size = 160
+  const cx = 80
+  const cy = 80
+  for (const pattern of ['sawtooth', 'crescent', 'dot', 'cloud']) {
+    const upright = new Uint8Array(size * size).fill(255)
+    const rotated = new Uint8Array(size * size).fill(255)
+    stampPattern(upright, size, size, cx, cy, pattern, 72, 3, 0)
+    stampPattern(rotated, size, size, cx, cy, pattern, 72, 3, 90)
+
+    const uprightHoles = size * size - countPaper(upright)
+    const rotatedHoles = size * size - countPaper(rotated)
+    assert.ok(uprightHoles > 80, `${pattern} should punch visible holes`)
+    assert.ok(
+      Math.abs(rotatedHoles - uprightHoles) <= uprightHoles * 0.08,
+      `${pattern} rotated area drifted too far: ${uprightHoles} -> ${rotatedHoles}`,
+    )
+    assert.ok(diffPixels(upright, rotated) > 0, `${pattern} rotated by 90° should change orientation`)
+  }
 })

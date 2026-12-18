@@ -6,12 +6,22 @@
  */
 
 import { create } from 'zustand'
-import { createEmptyProject, defaultTransformParams, type SourceKind, type TransformParams, type Layer, type OpEntry, type Project } from '../types/project'
+import type { PaperShapeId } from '../canvas/paperShapes'
+import {
+  createEmptyProject,
+  DEFAULT_PAPER_COLOR,
+  defaultTransformParams,
+  type SourceKind,
+  type TransformParams,
+  type Layer,
+  type OpEntry,
+  type Project,
+} from '../types/project'
 
 export type StepId = 'input' | 'transform' | 'workbench' | 'showcase' | 'export'
 
 export const STEPS: { id: StepId; label: string; hint: string }[] = [
-  { id: 'input', label: '① 输入', hint: '照片 / 文字描述 / 汉字' },
+  { id: 'input', label: '① 输入', hint: '照片 / 文字描述 / 汉字 / 从零开始' },
   { id: 'transform', label: '② 变换', hint: '生成剪纸掩码 + 可制造性检查' },
   { id: 'workbench', label: '③ 工作台', hint: '折叠 · 裁剪 · 展开 · 旋转 · 平移 · 挖洞' },
   { id: 'showcase', label: '④ 展示', hint: '3D 分层灯箱 + 循环动画' },
@@ -26,11 +36,25 @@ interface InputDraft {
   imageName: string
   prompt: string
   glyph: string
+  scratchShape: PaperShapeId
+  scratchScale: number
+  scratchPaperColor: string
+  scratchFanAngle: number
+  scratchFanInnerRatio: number
   params: TransformParams
 }
 
 const createInputDraft = (): InputDraft => ({
-  kind: 'photo', imageUrl: '', imageName: '', prompt: '', glyph: '福',
+  kind: 'photo',
+  imageUrl: '',
+  imageName: '',
+  prompt: '',
+  glyph: '福',
+  scratchShape: 'circle',
+  scratchScale: 0.84,
+  scratchPaperColor: DEFAULT_PAPER_COLOR,
+  scratchFanAngle: 126,
+  scratchFanInnerRatio: 0.34,
   params: defaultTransformParams(),
 })
 

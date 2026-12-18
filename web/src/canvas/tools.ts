@@ -6,21 +6,33 @@
  */
 
 import {
+  applyFoldedSymmetryEdit,
   drawCapsule,
   drawDisc,
   drawPolyline,
   fillPolygon,
-  foldToSector,
+  foldStartAngleRad,
+  isPointInFoldSector,
+  mapPointToFoldSectors,
+  normalizeAngleDeg,
   normalizeFoldN,
   punchHole,
   RotationOriginTracker,
-  stampPattern,
   translateMask,
-  unfoldFromSector,
   type MaskPoint,
   type PunchShape,
   type StampPattern,
 } from './maskOps'
+import type { FoldState } from '../types/project'
+
+export interface StampDraft {
+  x: number
+  y: number
+  pattern: StampPattern
+  size: number
+  density: number
+  angle: number
+}
 
 export interface ToolParam {
   key: string
@@ -40,6 +52,10 @@ export interface ToolContext {
   height: number
   /** 当前掩码快照键（即 data URL），用于连续旋转的无损原图追踪。 */
   snapshotKey: string | null
+  /** 当前折叠状态（开启时仅允许在可用主扇区内编辑，并实时镜像到其余半透明扇区）。 */
+  fold: FoldState
+  /** 更新项目的折叠状态（需与 commit 配合以纳入撤销栈）。 */
+  setFold: (next: FoldState) => void
   /** 指针在掩码坐标系中的位置（可能超出边界）。 */
   point: { x: number; y: number } | null
   params: Record<string, unknown>
@@ -70,7 +86,7 @@ export interface Tool {
   onPointerMove?: (ctx: ToolContext) => void
   onPointerUp?: (ctx: ToolContext) => void
   onPointerCancel?: (ctx: ToolContext) => void
-  /** 一次性动作（旋转/平移/展开等），由参数面板的"应用"按钮触发。 */
+  /** 一次性动作（旋转/折叠/展开等），由参数面板的"应用"按钮或工具栏动作触发。 */
   onApply?: (ctx: ToolContext) => void
   /** 可选：在掩码坐标系上绘制实时交互预览（折痕参考线、裁剪路径、连接桥预览等）。 */
   renderOverlay?: (
@@ -79,6 +95,7 @@ export interface Tool {
     height: number,
     params: Record<string, unknown>,
     viewScale: number,
+    fold: FoldState,
   ) => void
 }
 
@@ -115,22 +132,79 @@ function strParam(params: Record<string, unknown>, key: string, fallback: string
   return typeof v === 'string' && v.length > 0 ? v : fallback
 }
 
-/** 在画布上绘制 n 折对称参考线与主扇区高亮边界。 */
-function drawFoldGuides(
+/** 判定当前指针是否允许启动裁剪/编辑（折叠态下仅主扇区内有效，其它扇区无反应）。 */
+function canStartFoldedEdit(ctx: ToolContext): boolean {
+  if (!ctx.point) return false
+  if (!ctx.fold.enabled) return true
+  return isPointInFoldSector(
+    ctx.point.x,
+    ctx.point.y,
+    ctx.width,
+    ctx.height,
+    ctx.fold.n,
+    ctx.fold.angleDeg,
+  )
+}
+
+/**
+ * 统一执行画布掩码编辑：
+ * - 非折叠态：直接写入 ctx.mask；
+ * - 折叠态：将编辑足迹严格裁剪至可用主扇区，并实时对称同步到全部 n 个扇区。
+ */
+function applyToolMaskEdit(
+  ctx: ToolContext,
+  targetValue: 0 | 255,
+  normalEdit: (mask: Uint8Array) => void,
+  footprintEdit: (footprint: Uint8Array) => void,
+): boolean {
+  if (!ctx.fold.enabled) {
+    normalEdit(ctx.mask)
+    return true
+  }
+  return applyFoldedSymmetryEdit(
+    ctx.mask,
+    ctx.width,
+    ctx.height,
+    ctx.fold.n,
+    ctx.fold.angleDeg,
+    targetValue,
+    footprintEdit,
+  )
+}
+
+/** 将写入 0 的镂空原语（如 punchHole / stampPattern）转换为写入 255 的足迹回调。 */
+function holeEditToFootprint(holeEdit: (mask: Uint8Array) => void): (footprint: Uint8Array) => void {
+  return (fp) => {
+    fp.fill(255)
+    holeEdit(fp)
+    for (let i = 0; i < fp.length; i++) {
+      fp[i] = fp[i] === 0 ? 255 : 0
+    }
+  }
+}
+
+/** 在画布上绘制 n 折对称参考线与可操作主扇区高亮边界（支持随 angleDeg 旋转）。 */
+export function drawFoldGuides(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
-  params: Record<string, unknown>,
+  rawN: number,
+  angleDeg: number,
   viewScale: number,
 ): void {
-  const n = normalizeFoldN(numParam(params, 'n', 8))
+  const n = normalizeFoldN(rawN)
   const cx = width / 2
   const cy = height / 2
   const r = Math.hypot(cx, cy)
   const sectorAngle = (2 * Math.PI) / n
-  const startAngle = -Math.PI / 2
+  const startAngle = foldStartAngleRad(angleDeg)
 
   ctx.save()
+  // 裁剪在画布边界内，避免折痕线溢出画布外框
+  ctx.beginPath()
+  ctx.rect(0, 0, width, height)
+  ctx.clip()
+
   // 所有折痕虚线
   ctx.strokeStyle = 'rgba(200, 16, 46, 0.35)'
   ctx.lineWidth = 1 / viewScale
@@ -143,17 +217,22 @@ function drawFoldGuides(
     ctx.stroke()
   }
 
-  // 主扇区高亮填充与实线边界
+  // 可用主扇区高亮实线边界
   ctx.setLineDash([])
-  ctx.fillStyle = 'rgba(200, 16, 46, 0.08)'
+  ctx.fillStyle = 'rgba(200, 16, 46, 0.05)'
   ctx.beginPath()
   ctx.moveTo(cx, cy)
-  ctx.arc(cx, cy, Math.min(cx, cy) * 0.96, startAngle, startAngle + sectorAngle)
+  ctx.arc(cx, cy, r, startAngle, startAngle + sectorAngle)
   ctx.closePath()
   ctx.fill()
 
-  ctx.strokeStyle = 'rgba(200, 16, 46, 0.85)'
+  ctx.strokeStyle = 'rgba(200, 16, 46, 0.9)'
   ctx.lineWidth = 1.75 / viewScale
+  ctx.beginPath()
+  ctx.moveTo(cx, cy)
+  ctx.lineTo(cx + Math.cos(startAngle) * r, cy + Math.sin(startAngle) * r)
+  ctx.moveTo(cx, cy)
+  ctx.lineTo(cx + Math.cos(startAngle + sectorAngle) * r, cy + Math.sin(startAngle + sectorAngle) * r)
   ctx.stroke()
   ctx.restore()
 }
@@ -163,31 +242,51 @@ export const TOOLS: Tool[] = [
     id: 'fold.fold',
     label: '折叠',
     group: 'fold',
-    hint: '把当前画布按 n 折收拢成一个扇区，之后只在扇区内裁剪',
+    hint: '确定后进入 n 折折叠状态：非主扇区半透明锁定，主扇区操作会实时对称同步到各折',
     stubbed: false,
     params: [{ key: 'n', label: '折叠数', type: 'select', options: FOLD_OPTIONS, defaultValue: '8' }],
     onApply: (ctx) => {
+      if (ctx.fold.enabled) return
       const n = normalizeFoldN(numParam(ctx.params, 'n', 8))
-      foldToSector(ctx.mask, ctx.width, ctx.height, n)
+
+      // 若当前画布全空，自动铺满一张圆形纸，兼容“空白画布直接折叠”的场景
+      let hasPaper = false
+      for (let i = 0; i < ctx.mask.length; i++) {
+        if (ctx.mask[i] > 127) {
+          hasPaper = true
+          break
+        }
+      }
+      if (!hasPaper) {
+        const cx = (ctx.width - 1) / 2
+        const cy = (ctx.height - 1) / 2
+        const maxR = Math.min(ctx.width, ctx.height) * 0.48
+        drawDisc(ctx.mask, ctx.width, ctx.height, cx, cy, maxR, 255)
+      }
+
       ctx.commit()
-      ctx.log(`折叠为 ${n} 折扇区`, { n })
+      ctx.setFold({ enabled: true, n, angleDeg: 0 })
+      ctx.log(`进入 ${n} 折折叠状态`, { n })
     },
-    renderOverlay: drawFoldGuides,
+    renderOverlay: (ctx, width, height, params, viewScale, fold) => {
+      if (fold.enabled) return
+      const n = normalizeFoldN(numParam(params, 'n', 8))
+      drawFoldGuides(ctx, width, height, n, 0, viewScale)
+    },
   },
   {
     id: 'fold.unfold',
     label: '展开',
     group: 'fold',
-    hint: '按 D_n 群把扇区旋转 + 镜像展开成完整团花',
+    hint: '退出折叠状态，恢复整张剪纸的完整不透明显示与自由编辑',
     stubbed: false,
-    params: [{ key: 'n', label: '折叠数', type: 'select', options: FOLD_OPTIONS, defaultValue: '8' }],
     onApply: (ctx) => {
-      const n = normalizeFoldN(numParam(ctx.params, 'n', 8))
-      unfoldFromSector(ctx.mask, ctx.width, ctx.height, n)
+      if (!ctx.fold.enabled) return
+      const n = ctx.fold.n
       ctx.commit()
-      ctx.log(`展开为 ${n} 折团花`, { n })
+      ctx.setFold({ enabled: false, n, angleDeg: 0 })
+      ctx.log(`展开（退出 ${n} 折折叠状态）`, { n })
     },
-    renderOverlay: drawFoldGuides,
   },
   {
     id: 'cut.scissors',
@@ -208,7 +307,11 @@ export const TOOLS: Tool[] = [
       },
     ],
     onPointerDown: (ctx) => {
-      scissorsPath = ctx.point ? [{ ...ctx.point }] : []
+      if (!canStartFoldedEdit(ctx) || !ctx.point) {
+        scissorsPath = []
+        return
+      }
+      scissorsPath = [{ ...ctx.point }]
       ctx.redraw()
     },
     onPointerMove: (ctx) => {
@@ -227,33 +330,65 @@ export const TOOLS: Tool[] = [
       if (path.length === 0) return
 
       const closed = strParam(ctx.params, 'closed', 'true') === 'true'
-      if (closed && path.length >= 3) {
-        fillPolygon(ctx.mask, ctx.width, ctx.height, path, 0)
-      } else {
-        drawPolyline(ctx.mask, ctx.width, ctx.height, path, 2, 0)
+      const drawPath = (buf: Uint8Array, val: 0 | 255) => {
+        if (closed && path.length >= 3) {
+          fillPolygon(buf, ctx.width, ctx.height, path, val)
+        } else {
+          drawPolyline(buf, ctx.width, ctx.height, path, 2, val)
+        }
       }
+      const changed = applyToolMaskEdit(
+        ctx,
+        0,
+        (m) => drawPath(m, 0),
+        (fp) => drawPath(fp, 255),
+      )
+      if (!changed) return
       ctx.commit()
       ctx.log(closed ? '闭合路径裁剪' : '开放路径裁剪', { closed, points: path.length })
     },
-    renderOverlay: (ctx, _w, _h, params, viewScale) => {
+    onPointerCancel: () => {
+      scissorsPath = []
+    },
+    renderOverlay: (ctx, width, height, params, viewScale, fold) => {
       if (scissorsPath.length < 2) return
       const closed = strParam(params, 'closed', 'true') === 'true'
-      ctx.save()
-      ctx.beginPath()
-      ctx.moveTo(scissorsPath[0].x, scissorsPath[0].y)
-      for (let i = 1; i < scissorsPath.length; i++) {
-        ctx.lineTo(scissorsPath[i].x, scissorsPath[i].y)
+
+      const drawStrokePath = (pts: MaskPoint[], alpha: number) => {
+        ctx.save()
+        ctx.globalAlpha = alpha
+        ctx.beginPath()
+        ctx.moveTo(pts[0].x, pts[0].y)
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x, pts[i].y)
+        }
+        if (closed) {
+          ctx.closePath()
+          ctx.fillStyle = 'rgba(20, 17, 15, 0.22)'
+          ctx.fill()
+        }
+        ctx.strokeStyle = '#14110f'
+        ctx.lineWidth = 2 / viewScale
+        ctx.setLineDash([6 / viewScale, 4 / viewScale])
+        ctx.stroke()
+        ctx.restore()
       }
-      if (closed) {
-        ctx.closePath()
-        ctx.fillStyle = 'rgba(20, 17, 15, 0.22)'
-        ctx.fill()
+
+      if (!fold.enabled) {
+        drawStrokePath(scissorsPath, 1)
+        return
       }
-      ctx.strokeStyle = '#14110f'
-      ctx.lineWidth = 2 / viewScale
-      ctx.setLineDash([6 / viewScale, 4 / viewScale])
-      ctx.stroke()
-      ctx.restore()
+
+      // 折叠状态下同步预览全部 n 个扇区的裁剪虚线
+      const n = normalizeFoldN(fold.n)
+      const perSector: MaskPoint[][] = Array.from({ length: n }, () => [])
+      for (const p of scissorsPath) {
+        const mapped = mapPointToFoldSectors(p.x, p.y, width, height, n, fold.angleDeg)
+        for (let k = 0; k < n; k++) perSector[k].push(mapped[k])
+      }
+      for (let k = 0; k < n; k++) {
+        drawStrokePath(perSector[k], k === 0 ? 1 : 0.4)
+      }
     },
   },
   {
@@ -278,13 +413,21 @@ export const TOOLS: Tool[] = [
       { key: 'size', label: '尺寸(px)', type: 'number', min: 4, max: 120, step: 1, defaultValue: 24 },
     ],
     onPointerDown: (ctx) => {
-      if (!ctx.point) return
+      if (!canStartFoldedEdit(ctx) || !ctx.point) return
       const shape = strParam(ctx.params, 'shape', 'circle') as PunchShape
       const size = Math.max(4, numParam(ctx.params, 'size', 24))
-      punchHole(ctx.mask, ctx.width, ctx.height, ctx.point.x, ctx.point.y, shape, size)
+      const px = ctx.point.x
+      const py = ctx.point.y
+      const changed = applyToolMaskEdit(
+        ctx,
+        0,
+        (m) => punchHole(m, ctx.width, ctx.height, px, py, shape, size),
+        holeEditToFootprint((fp) => punchHole(fp, ctx.width, ctx.height, px, py, shape, size)),
+      )
+      if (!changed) return
       ctx.redraw()
       ctx.commit()
-      ctx.log(`挖洞（${shape}）`, { shape, size, x: Math.round(ctx.point.x), y: Math.round(ctx.point.y) })
+      ctx.log(`挖洞（${shape}）`, { shape, size, x: Math.round(px), y: Math.round(py) })
     },
   },
   {
@@ -295,42 +438,50 @@ export const TOOLS: Tool[] = [
     stubbed: false,
     params: [{ key: 'radius', label: '半径(px)', type: 'number', min: 1, max: 60, step: 1, defaultValue: 8 }],
     onPointerDown: (ctx) => {
-      if (!ctx.point) return
+      if (!canStartFoldedEdit(ctx) || !ctx.point) {
+        lastBrushPoint = null
+        return
+      }
       const radius = Math.max(1, numParam(ctx.params, 'radius', 8))
-      lastBrushPoint = { ...ctx.point }
-      drawDisc(ctx.mask, ctx.width, ctx.height, ctx.point.x, ctx.point.y, radius, 255)
+      const px = ctx.point.x
+      const py = ctx.point.y
+      lastBrushPoint = { x: px, y: py }
+      applyToolMaskEdit(
+        ctx,
+        255,
+        (m) => drawDisc(m, ctx.width, ctx.height, px, py, radius, 255),
+        (fp) => drawDisc(fp, ctx.width, ctx.height, px, py, radius, 255),
+      )
       ctx.redraw()
     },
     onPointerMove: (ctx) => {
       if (!ctx.point || !lastBrushPoint) return
       const radius = Math.max(1, numParam(ctx.params, 'radius', 8))
-      drawCapsule(
-        ctx.mask,
-        ctx.width,
-        ctx.height,
-        lastBrushPoint.x,
-        lastBrushPoint.y,
-        ctx.point.x,
-        ctx.point.y,
-        radius,
+      const x1 = lastBrushPoint.x
+      const y1 = lastBrushPoint.y
+      const x2 = ctx.point.x
+      const y2 = ctx.point.y
+      applyToolMaskEdit(
+        ctx,
         255,
+        (m) => drawCapsule(m, ctx.width, ctx.height, x1, y1, x2, y2, radius, 255),
+        (fp) => drawCapsule(fp, ctx.width, ctx.height, x1, y1, x2, y2, radius, 255),
       )
-      lastBrushPoint = { ...ctx.point }
+      lastBrushPoint = { x: x2, y: y2 }
     },
     onPointerUp: (ctx) => {
       if (!lastBrushPoint) return
       const radius = Math.max(1, numParam(ctx.params, 'radius', 8))
       if (ctx.point) {
-        drawCapsule(
-          ctx.mask,
-          ctx.width,
-          ctx.height,
-          lastBrushPoint.x,
-          lastBrushPoint.y,
-          ctx.point.x,
-          ctx.point.y,
-          radius,
+        const x1 = lastBrushPoint.x
+        const y1 = lastBrushPoint.y
+        const x2 = ctx.point.x
+        const y2 = ctx.point.y
+        applyToolMaskEdit(
+          ctx,
           255,
+          (m) => drawCapsule(m, ctx.width, ctx.height, x1, y1, x2, y2, radius, 255),
+          (fp) => drawCapsule(fp, ctx.width, ctx.height, x1, y1, x2, y2, radius, 255),
         )
       }
       lastBrushPoint = null
@@ -346,42 +497,50 @@ export const TOOLS: Tool[] = [
     stubbed: false,
     params: [{ key: 'radius', label: '半径(px)', type: 'number', min: 1, max: 60, step: 1, defaultValue: 8 }],
     onPointerDown: (ctx) => {
-      if (!ctx.point) return
+      if (!canStartFoldedEdit(ctx) || !ctx.point) {
+        lastBrushPoint = null
+        return
+      }
       const radius = Math.max(1, numParam(ctx.params, 'radius', 8))
-      lastBrushPoint = { ...ctx.point }
-      drawDisc(ctx.mask, ctx.width, ctx.height, ctx.point.x, ctx.point.y, radius, 0)
+      const px = ctx.point.x
+      const py = ctx.point.y
+      lastBrushPoint = { x: px, y: py }
+      applyToolMaskEdit(
+        ctx,
+        0,
+        (m) => drawDisc(m, ctx.width, ctx.height, px, py, radius, 0),
+        (fp) => drawDisc(fp, ctx.width, ctx.height, px, py, radius, 255),
+      )
       ctx.redraw()
     },
     onPointerMove: (ctx) => {
       if (!ctx.point || !lastBrushPoint) return
       const radius = Math.max(1, numParam(ctx.params, 'radius', 8))
-      drawCapsule(
-        ctx.mask,
-        ctx.width,
-        ctx.height,
-        lastBrushPoint.x,
-        lastBrushPoint.y,
-        ctx.point.x,
-        ctx.point.y,
-        radius,
+      const x1 = lastBrushPoint.x
+      const y1 = lastBrushPoint.y
+      const x2 = ctx.point.x
+      const y2 = ctx.point.y
+      applyToolMaskEdit(
+        ctx,
         0,
+        (m) => drawCapsule(m, ctx.width, ctx.height, x1, y1, x2, y2, radius, 0),
+        (fp) => drawCapsule(fp, ctx.width, ctx.height, x1, y1, x2, y2, radius, 255),
       )
-      lastBrushPoint = { ...ctx.point }
+      lastBrushPoint = { x: x2, y: y2 }
     },
     onPointerUp: (ctx) => {
       if (!lastBrushPoint) return
       const radius = Math.max(1, numParam(ctx.params, 'radius', 8))
       if (ctx.point) {
-        drawCapsule(
-          ctx.mask,
-          ctx.width,
-          ctx.height,
-          lastBrushPoint.x,
-          lastBrushPoint.y,
-          ctx.point.x,
-          ctx.point.y,
-          radius,
+        const x1 = lastBrushPoint.x
+        const y1 = lastBrushPoint.y
+        const x2 = ctx.point.x
+        const y2 = ctx.point.y
+        applyToolMaskEdit(
+          ctx,
           0,
+          (m) => drawCapsule(m, ctx.width, ctx.height, x1, y1, x2, y2, radius, 0),
+          (fp) => drawCapsule(fp, ctx.width, ctx.height, x1, y1, x2, y2, radius, 255),
         )
       }
       lastBrushPoint = null
@@ -397,7 +556,10 @@ export const TOOLS: Tool[] = [
     stubbed: false,
     params: [{ key: 'width', label: '线宽(px)', type: 'number', min: 2, max: 40, step: 1, defaultValue: 8 }],
     onPointerDown: (ctx) => {
-      if (!ctx.point) return
+      if (!canStartFoldedEdit(ctx) || !ctx.point) {
+        bridgeDrag = null
+        return
+      }
       bridgeDrag = { start: { ...ctx.point }, end: { ...ctx.point } }
       ctx.redraw()
     },
@@ -412,7 +574,13 @@ export const TOOLS: Tool[] = [
       bridgeDrag = null
 
       const width = Math.max(2, numParam(ctx.params, 'width', 8))
-      drawCapsule(ctx.mask, ctx.width, ctx.height, start.x, start.y, end.x, end.y, width / 2, 255)
+      const changed = applyToolMaskEdit(
+        ctx,
+        255,
+        (m) => drawCapsule(m, ctx.width, ctx.height, start.x, start.y, end.x, end.y, width / 2, 255),
+        (fp) => drawCapsule(fp, ctx.width, ctx.height, start.x, start.y, end.x, end.y, width / 2, 255),
+      )
+      if (!changed) return
       ctx.commit()
       ctx.log('手动连接桥', {
         x1: Math.round(start.x),
@@ -422,25 +590,40 @@ export const TOOLS: Tool[] = [
         width,
       })
     },
-    renderOverlay: (ctx, _w, _h, params) => {
+    onPointerCancel: () => {
+      bridgeDrag = null
+    },
+    renderOverlay: (ctx, width, height, params, _viewScale, fold) => {
       if (!bridgeDrag) return
-      const width = Math.max(2, numParam(params, 'width', 8))
-      ctx.save()
-      ctx.strokeStyle = 'rgba(200, 16, 46, 0.7)'
-      ctx.lineWidth = width
-      ctx.lineCap = 'round'
-      ctx.beginPath()
-      ctx.moveTo(bridgeDrag.start.x, bridgeDrag.start.y)
-      ctx.lineTo(bridgeDrag.end.x, bridgeDrag.end.y)
-      ctx.stroke()
-      ctx.restore()
+      const lineWidth = Math.max(2, numParam(params, 'width', 8))
+      const drawSeg = (a: MaskPoint, b: MaskPoint, alpha: number) => {
+        ctx.save()
+        ctx.strokeStyle = `rgba(200, 16, 46, ${alpha})`
+        ctx.lineWidth = lineWidth
+        ctx.lineCap = 'round'
+        ctx.beginPath()
+        ctx.moveTo(a.x, a.y)
+        ctx.lineTo(b.x, b.y)
+        ctx.stroke()
+        ctx.restore()
+      }
+      if (!fold.enabled) {
+        drawSeg(bridgeDrag.start, bridgeDrag.end, 0.7)
+        return
+      }
+      const n = normalizeFoldN(fold.n)
+      const starts = mapPointToFoldSectors(bridgeDrag.start.x, bridgeDrag.start.y, width, height, n, fold.angleDeg)
+      const ends = mapPointToFoldSectors(bridgeDrag.end.x, bridgeDrag.end.y, width, height, n, fold.angleDeg)
+      for (let k = 0; k < n; k++) {
+        drawSeg(starts[k], ends[k], k === 0 ? 0.72 : 0.3)
+      }
     },
   },
   {
     id: 'cut.stamp',
     label: '纹样印章',
     group: 'cut',
-    hint: '盖一个传统纹样（锯齿纹 / 月牙纹 / 圆点纹 / 云纹）',
+    hint: '点击画布放置印章贴纸，可拖动、四角缩放、顶部旋转，确认后正式盖章',
     stubbed: false,
     params: [
       {
@@ -455,31 +638,16 @@ export const TOOLS: Tool[] = [
         ],
         defaultValue: 'sawtooth',
       },
-      { key: 'size', label: '尺寸(px)', type: 'number', min: 8, max: 200, step: 1, defaultValue: 48 },
+      { key: 'size', label: '尺寸(px)', type: 'number', min: 16, max: 260, step: 1, defaultValue: 84 },
+      { key: 'angle', label: '旋转角度(°)', type: 'number', min: -180, max: 180, step: 1, defaultValue: 0 },
       { key: 'density', label: '密度', type: 'number', min: 1, max: 10, step: 1, defaultValue: 3 },
     ],
-    onPointerDown: (ctx) => {
-      if (!ctx.point) return
-      const pattern = strParam(ctx.params, 'pattern', 'sawtooth') as StampPattern
-      const size = Math.max(8, numParam(ctx.params, 'size', 48))
-      const density = numParam(ctx.params, 'density', 3)
-      stampPattern(ctx.mask, ctx.width, ctx.height, ctx.point.x, ctx.point.y, pattern, size, density)
-      ctx.redraw()
-      ctx.commit()
-      ctx.log(`纹样印章（${pattern}）`, {
-        pattern,
-        size,
-        density,
-        x: Math.round(ctx.point.x),
-        y: Math.round(ctx.point.y),
-      })
-    },
   },
   {
     id: 'transform.rotate',
     label: '旋转',
     group: 'transform',
-    hint: '绕画布中心平滑旋转（连续旋转基于原图无损累积）',
+    hint: '绕画布中心平滑旋转（折叠状态下可用扇区会同步旋转）',
     stubbed: false,
     params: [{ key: 'angle', label: '角度(°)', type: 'number', min: -180, max: 180, step: 1, defaultValue: 15 }],
     onApply: (ctx) => {
@@ -494,6 +662,12 @@ export const TOOLS: Tool[] = [
       )
       const nextKey = ctx.commit()
       rotationOriginTracker.record(nextKey, origin)
+      if (ctx.fold.enabled) {
+        ctx.setFold({
+          ...ctx.fold,
+          angleDeg: normalizeAngleDeg(ctx.fold.angleDeg + angle),
+        })
+      }
       ctx.log(`旋转 ${angle}°`, { angle, totalAngle: origin.totalAngle })
     },
   },

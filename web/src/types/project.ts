@@ -7,7 +7,7 @@
 export const CANVAS_SIZE = 1024
 export const DEFAULT_PAPER_COLOR = '#c8102e'
 
-export type SourceKind = 'photo' | 'text' | 'glyph'
+export type SourceKind = 'photo' | 'text' | 'glyph' | 'scratch'
 
 export interface Layer {
   layerId: string
@@ -100,6 +100,13 @@ export interface OpEntry {
   stubbed: boolean
 }
 
+export interface FoldState {
+  enabled: boolean
+  n: number
+  /** 当前可用主扇区相对正上方的顺时针旋转偏移角度（度）。 */
+  angleDeg: number
+}
+
 export interface Project {
   version: 1
   meta: {
@@ -109,7 +116,7 @@ export interface Project {
     source: { kind: SourceKind; value: string }
   }
   canvas: { width: number; height: number; pxPerMm: number }
-  fold: { enabled: boolean; n: number }
+  fold: FoldState
   layers: Layer[]
   activeLayerId: string | null
   report: Report | null
@@ -127,7 +134,7 @@ export function createEmptyProject(): Project {
       source: { kind: 'photo', value: '' },
     },
     canvas: { width: CANVAS_SIZE, height: CANVAS_SIZE, pxPerMm: 4 },
-    fold: { enabled: false, n: 8 },
+    fold: { enabled: false, n: 8, angleDeg: 0 },
     layers: [],
     activeLayerId: null,
     report: null,

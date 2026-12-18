@@ -1,8 +1,9 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Redo2, Undo2 } from 'lucide-react'
 import { api } from '../api/client'
 import { MaskCanvas, type MaskCanvasHandle } from '../canvas/MaskCanvas'
-import { TOOL_GROUPS, TOOLS, defaultParamsOf, getTool, type ToolParam } from '../canvas/tools'
+import { foldStartAngleRad, normalizeFoldN, type StampPattern } from '../canvas/maskOps'
+import { TOOL_GROUPS, TOOLS, defaultParamsOf, getTool, type StampDraft, type ToolParam } from '../canvas/tools'
 import { Panel } from '../components/Panel'
 import { Slider } from '../components/Slider'
 import { StubBadge } from '../components/StubBadge'
@@ -54,13 +55,40 @@ export function WorkbenchStage() {
 
   const [toolId, setToolId] = useState<string>('view.pan')
   const [paramsByTool, setParamsByTool] = useState<Record<string, Record<string, unknown>>>({})
+  const [stampDraft, setStampDraft] = useState<StampDraft | null>(null)
   const [minWidth, setMinWidth] = useState(6)
 
   const tool = getTool(toolId)
   const toolParams = paramsByTool[toolId] ?? (tool ? defaultParamsOf(tool) : {})
+  const fold = project.fold ?? { enabled: false, n: 8, angleDeg: 0 }
+
+  const handleUnfold = () => {
+    if (!fold.enabled) return
+    canvasRef.current?.cancelTranslate()
+    setStampDraft(null)
+    commit()
+    update((p) => {
+      p.fold = { enabled: false, n: p.fold.n, angleDeg: 0 }
+    })
+    pushOp({
+      tool: 'fold.unfold',
+      label: `展开（退出 ${fold.n} 折折叠状态）`,
+      params: { n: fold.n },
+      stubbed: false,
+    })
+    if (toolId === 'fold.unfold') {
+      setToolId('view.pan')
+    }
+  }
 
   const selectTool = (id: string) => {
+    if (id === 'fold.fold' && fold.enabled) return
+    if (id === 'fold.unfold') {
+      handleUnfold()
+      return
+    }
     canvasRef.current?.cancelTranslate()
+    if (id !== 'cut.stamp') setStampDraft(null)
     setToolId(id)
     const t = getTool(id)
     if (t && !paramsByTool[id]) {
@@ -68,8 +96,103 @@ export function WorkbenchStage() {
     }
   }
 
-  const setParam = (key: string, value: number | string) =>
+  const handleStampDraftChange = (next: StampDraft | null) => {
+    setStampDraft(next)
+    if (next) {
+      setParamsByTool((prev) => ({
+        ...prev,
+        'cut.stamp': {
+          ...(prev['cut.stamp'] ?? {}),
+          pattern: next.pattern,
+          size: next.size,
+          angle: next.angle,
+          density: next.density,
+        },
+      }))
+    }
+  }
+
+  const placeDefaultStamp = () => {
+    const buf = canvasRef.current?.getBuffer()
+    if (!buf) return
+    const cx = (buf.width - 1) / 2
+    const cy = (buf.height - 1) / 2
+    let x = Math.round(cx)
+    let y = Math.round(cy)
+    if (fold.enabled) {
+      // 折叠态下自动放置在当前可用主扇区中央位置，方便直接微调
+      const n = normalizeFoldN(fold.n)
+      const midAngle = foldStartAngleRad(fold.angleDeg) + Math.PI / n
+      const dist = Math.min(buf.width, buf.height) * 0.24
+      x = Math.round(cx + Math.cos(midAngle) * dist)
+      y = Math.round(cy + Math.sin(midAngle) * dist)
+    }
+    const stampParams = paramsByTool['cut.stamp'] ?? (getTool('cut.stamp') ? defaultParamsOf(getTool('cut.stamp')!) : {})
+    handleStampDraftChange({
+      x,
+      y,
+      pattern: (typeof stampParams.pattern === 'string' ? stampParams.pattern : 'sawtooth') as StampPattern,
+      size: Math.max(16, Math.min(260, Number(stampParams.size) || 84)),
+      density: Math.max(1, Math.min(10, Math.round(Number(stampParams.density) || 3))),
+      angle: Number(stampParams.angle) || 0,
+    })
+  }
+
+  const confirmStamp = () => {
+    if (!stampDraft) return
+    canvasRef.current?.commitStamp(stampDraft)
+    setStampDraft(null)
+  }
+
+  // 印章贴纸草稿状态下支持 Enter 确认盖章、Esc 取消
+  useEffect(() => {
+    if (toolId !== 'cut.stamp' || !stampDraft) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLElement && e.target.matches('input:not([type=range]),textarea,select')) {
+        return
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        canvasRef.current?.commitStamp(stampDraft)
+        setStampDraft(null)
+      } else if (e.key === 'Escape') {
+        e.preventDefault()
+        setStampDraft(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [toolId, stampDraft])
+
+  const applyCurrentTool = () => {
+    if (!tool?.onApply) return
+    if (tool.id === 'fold.fold' && fold.enabled) return
+    canvasRef.current?.applyTool()
+    if (tool.id === 'fold.fold' && active) {
+      // 进入折叠状态后「折叠」按钮变为不可用，自动切到裁剪工具方便直接操作
+      setToolId('cut.scissors')
+      const scissors = getTool('cut.scissors')
+      if (scissors && !paramsByTool['cut.scissors']) {
+        setParamsByTool((prev) => ({ ...prev, 'cut.scissors': defaultParamsOf(scissors) }))
+      }
+    }
+  }
+
+  const setParam = (key: string, value: number | string) => {
     setParamsByTool((prev) => ({ ...prev, [toolId]: { ...toolParams, [key]: value } }))
+    if (toolId === 'cut.stamp' && stampDraft) {
+      setStampDraft((prev) => {
+        if (!prev) return null
+        if (key === 'pattern' && typeof value === 'string') {
+          return { ...prev, pattern: value as StampPattern }
+        }
+        if (key === 'size') return { ...prev, size: Number(value) }
+        if (key === 'angle') return { ...prev, angle: Number(value) }
+        if (key === 'density') return { ...prev, density: Number(value) }
+        return prev
+      })
+    }
+  }
 
   const active =
     project.layers.find((l) => l.layerId === project.activeLayerId) ?? project.layers[0] ?? null
@@ -123,21 +246,37 @@ export function WorkbenchStage() {
         {TOOL_GROUPS.map((group) => (
           <Panel key={group.id} title={group.label}>
             <div className="flex flex-col gap-1">
-              {TOOLS.filter((t) => t.group === group.id).map((t) => (
-                <button
-                  key={t.id}
-                  onClick={() => selectTool(t.id)}
-                  title={t.hint}
-                  className={`flex items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition ${
-                    t.id === toolId
-                      ? 'bg-[#c8102e]/25 text-[#ffd9d9]'
-                      : 'text-[#a3968a] hover:bg-white/5'
-                  }`}
-                >
-                  <span>{t.label}</span>
-                  <StubBadge show={t.stubbed} label="待实现" />
-                </button>
-              ))}
+              {TOOLS.filter((t) => t.group === group.id).map((t) => {
+                const disabled =
+                  (t.id === 'fold.fold' && fold.enabled) ||
+                  (t.id === 'fold.unfold' && !fold.enabled)
+                const title =
+                  t.id === 'fold.fold' && fold.enabled
+                    ? '当前已处于折叠状态，请先点击「展开」退出'
+                    : t.id === 'fold.unfold' && !fold.enabled
+                      ? '请先使用「折叠」进入折叠状态'
+                      : t.hint
+                return (
+                  <button
+                    key={t.id}
+                    disabled={disabled}
+                    onClick={() => selectTool(t.id)}
+                    title={title}
+                    className={`flex items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition ${
+                      disabled
+                        ? 'cursor-not-allowed text-[#6b6058] opacity-45'
+                        : t.id === 'fold.unfold' && fold.enabled
+                          ? 'bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                          : t.id === toolId
+                            ? 'bg-[#c8102e]/25 text-[#ffd9d9]'
+                            : 'text-[#a3968a] hover:bg-white/5'
+                    }`}
+                  >
+                    <span>{t.label}</span>
+                    <StubBadge show={t.stubbed} label="待实现" />
+                  </button>
+                )
+              })}
             </div>
           </Panel>
         ))}
@@ -148,6 +287,11 @@ export function WorkbenchStage() {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs text-[#a3968a]">
             <span>工具：{tool?.label ?? '无'}</span>
+            {fold.enabled && (
+              <span className="rounded bg-[#c8102e]/20 px-2 py-0.5 text-[11px] text-[#ffd9d9]">
+                已折叠 · {fold.n} 折{fold.angleDeg !== 0 ? ` · ${fold.angleDeg}°` : ''}
+              </span>
+            )}
             <StubBadge show={!!tool?.stubbed} label="待实现" />
           </div>
           <div className="flex items-center gap-1">
@@ -175,6 +319,14 @@ export function WorkbenchStage() {
             activeLayerId={project.activeLayerId}
             tool={tool}
             toolParams={toolParams}
+            fold={fold}
+            onFoldChange={(next) =>
+              update((p) => {
+                p.fold = next
+              })
+            }
+            stampDraft={toolId === 'cut.stamp' ? stampDraft : null}
+            onStampDraftChange={handleStampDraftChange}
             onCommit={commit}
             onMaskChange={(layerId, maskDataUrl) =>
               update((p) => {
@@ -215,12 +367,53 @@ export function WorkbenchStage() {
                   onChange={(v) => setParam(p.key, v)}
                 />
               ))}
+              {tool.id === 'cut.stamp' && (
+                <div className="flex flex-col gap-2 pt-1">
+                  {stampDraft ? (
+                    <>
+                      <div className="flex items-center justify-between rounded bg-[#14110f] px-2.5 py-1.5 font-mono text-[11px] tabular-nums text-[#a3968a]">
+                        <span>位置 ({stampDraft.x}, {stampDraft.y})</span>
+                        <span>{stampDraft.size}px · {stampDraft.angle}°</span>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={confirmStamp}
+                          className="flex-1 rounded bg-[#c8102e] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#a50e26]"
+                        >
+                          确定盖章
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStampDraft(null)}
+                          className="rounded bg-white/10 px-3 py-1.5 text-xs text-[#f2e9dc] hover:bg-white/15"
+                        >
+                          取消
+                        </button>
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-[#7a6f66]">
+                        可直接在画布拖动虚线框移动、拖拽四角缩放、拖拽顶部红点旋转；按 Enter 确定，Esc 取消。
+                      </p>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!active}
+                      onClick={placeDefaultStamp}
+                      className="rounded bg-white/10 px-3 py-1.5 text-xs text-[#f2e9dc] hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      放置印章到画布
+                    </button>
+                  )}
+                </div>
+              )}
               {tool.onApply && (
                 <button
-                  onClick={() => canvasRef.current?.applyTool()}
-                  className="rounded bg-[#c8102e] px-3 py-1.5 text-xs text-white hover:bg-[#a50e26]"
+                  disabled={tool.id === 'fold.fold' && fold.enabled}
+                  onClick={applyCurrentTool}
+                  className="rounded bg-[#c8102e] px-3 py-1.5 text-xs text-white hover:bg-[#a50e26] disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  应用
+                  {tool.id === 'fold.fold' ? '确定折叠' : '应用'}
                 </button>
               )}
               {tool.todo && (
