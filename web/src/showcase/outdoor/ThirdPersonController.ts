@@ -133,8 +133,11 @@ function avatar() {
   const shadow = contactShade(24)
   shadow.position.y = 0.17
   body.add(shadow)
-  return { body, limbs }
+  return { body, limbs, shadow }
 }
+const JUMP_DURATION = 0.48
+const JUMP_HEIGHT = 0.42
+
 export class ThirdPersonController {
   readonly camera = new T.PerspectiveCamera(55, 1, 0.045, 85)
   readonly player = avatar()
@@ -145,12 +148,14 @@ export class ThirdPersonController {
   private length = 3.45
   private phase = 0
   private walk = 0
+  private jumpRemaining = 0
   private aim = new T.Vector3()
   constructor(scene: T.Scene) {
     scene.add(this.player.body)
     this.player.body.visible = false
   }
   enter() {
+    this.jumpRemaining = 0
     this.player.body.position.set(DOOR.x, 0, -6.98)
     this.player.body.rotation.y = 0.24
     this.yaw = 0.56
@@ -158,8 +163,11 @@ export class ThirdPersonController {
     this.length = this.distance = 3.86
     this.update(0)
   }
+  jump() {
+    if (this.jumpRemaining === 0) this.jumpRemaining = JUMP_DURATION
+  }
   update(dt: number) {
-    const { body, limbs } = this.player
+    const { body, limbs, shadow } = this.player
     const pos = body.position,
       cos = Math.cos(this.yaw),
       sin = Math.sin(this.yaw)
@@ -183,9 +191,15 @@ export class ThirdPersonController {
     limbs.forEach(
       (p, i) => (p.rotation.x = (i === 0 || i === 3 ? 1 : -1) * Math.sin(this.phase) * this.walk * 0.59),
     )
-    pos.y = floorAt(pos.x, pos.z)
+    this.jumpRemaining = Math.max(0, this.jumpRemaining - dt)
+    const t = this.jumpRemaining / JUMP_DURATION
+    const lift = 4 * JUMP_HEIGHT * t * (1 - t)
+    const ground = floorAt(pos.x, pos.z)
+    pos.y = ground + lift
+    // The contact shadow is a child of the scaled avatar.
+    shadow.position.y = 0.17 - lift / body.scale.y
     body.children[0].position.y = 28 + 0.09 * Math.sin(performance.now() * 0.002)
-    this.aim.set(pos.x, 1.31 + pos.y, pos.z)
+    this.aim.set(pos.x, 1.31 + ground + lift * 0.25, pos.z)
     // Shoulder offset retracts near obstacles, before swinging the camera arm.
     let shift = 0
     while (shift < 1.1 && free(pos.x + cos * (shift + 0.06), pos.z - sin * (shift + 0.06), 0.14))

@@ -12,6 +12,8 @@ class PaperActor {
   private turnIn = 1
   private x: number
   private z: number
+  private impact = new T.Vector2()
+  private offset = new T.Vector2()
   private disposed = false
   constructor(
     readonly actor: Actor,
@@ -91,16 +93,47 @@ class PaperActor {
     this.move(dx * s, dz * s)
     return 0
   }
-  update(dt: number, time: number, camera: T.Camera) {
+  // Keep the reaction separate from the saved anchor and the motion path.
+  private bump(dt: number, player?: T.Vector3) {
+    const impact = this.impact
+    if (player && this.plane.visible) {
+      const dx = this.x - player.x
+      const dz = this.z - player.z
+      const distance = Math.hypot(dx, dz)
+      const radius = 0.26 + T.MathUtils.clamp(this.plane.scale.x * 0.4, 0.18, 0.55)
+      // Hold the initial direction until separation, even if Steve walks through.
+      if (distance > radius + 0.08) impact.set(0, 0)
+      else if (distance < radius && impact.lengthSq() === 0) {
+        if (distance > 0.001) impact.set(dx, dz).setLength(0.28)
+        else impact.set(0.28, 0)
+      }
+    } else {
+      impact.set(0, 0)
+    }
+    if (!impact.lengthSq() && this.offset.lengthSq() < 1e-6) {
+      this.offset.set(0, 0)
+      return
+    }
+    const rate = impact.lengthSq() ? 18 : 7
+    const ox = T.MathUtils.damp(this.offset.x, impact.x, rate, dt)
+    const oz = T.MathUtils.damp(this.offset.y, impact.y, rate, dt)
+    if (free(this.x + ox, this.z + oz, 0.18)) this.offset.set(ox, oz)
+    else this.offset.set(0, 0)
+  }
+  update(dt: number, time: number, camera: T.Camera, player?: T.Vector3) {
     this.elapsed += dt
     const jump = this[this.actor.motion](dt)
     const p = this.plane
-    p.position.set(this.x, floorAt(this.x, this.z) + p.scale.y / 2 + jump + 0.01, this.z)
+    this.bump(dt, player)
+    const x = this.x + this.offset.x
+    const z = this.z + this.offset.y
+    const ground = floorAt(x, z)
+    p.position.set(x, ground + p.scale.y / 2 + jump + 0.01, z)
     this.shade.visible = p.visible
     this.shade.scale.setScalar(p.scale.x * 0.95)
-    this.shade.position.set(this.x, floorAt(this.x, this.z) + 0.007, this.z)
+    this.shade.position.set(x, ground + 0.007, z)
     this.shade.material.opacity = 0.41 - jump
-    p.rotation.y = Math.atan2(camera.position.x - this.x, camera.position.z - this.z)
+    p.rotation.y = Math.atan2(camera.position.x - x, camera.position.z - z)
     try {
       if (this.frame?.tick?.(dt, time) && p.material.map) p.material.map.needsUpdate = true
     } catch {
@@ -136,8 +169,8 @@ export class PaperActorManager {
     for (const a of current) if (!this.items.has(a)) this.items.set(a, new PaperActor(a, scene, report))
     this.picks = Array.from(this.items.values(), (a) => a.plane)
   }
-  update(dt: number, t: number, camera: T.Camera) {
-    for (const a of this.items.values()) a.update(dt, t, camera)
+  update(dt: number, t: number, camera: T.Camera, player?: T.Vector3) {
+    for (const a of this.items.values()) a.update(dt, t, camera, player)
   }
   dispose() {
     this.items.forEach((a) => a.dispose())
