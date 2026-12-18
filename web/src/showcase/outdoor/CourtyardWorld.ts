@@ -252,11 +252,17 @@ export class CourtyardWorld {
           e.ctrlKey ||
           e.metaKey ||
           e.altKey ||
-          !/^Key[WASD]$/.test(e.code) ||
+          (e.code !== 'Space' && !/^Key[WASD]$/.test(e.code)) ||
           (e.target instanceof HTMLElement &&
             e.target.matches('input:not([type=range]),textarea,select,[contenteditable]'))
         )
           return
+        if (e.code === 'Space') {
+          if (e.target instanceof HTMLElement && e.target.matches('button,input,[role=button]')) return
+          e.preventDefault()
+          if (!e.repeat) this.control.jump()
+          return
+        }
         e.preventDefault()
         this.control.keys.add(e.code)
       },

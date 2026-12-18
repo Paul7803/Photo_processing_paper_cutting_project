@@ -85,7 +85,7 @@ export function OutdoorHud({ editor, setEditor }: Props) {
       <div className="garden-actions flex flex-wrap items-end justify-between gap-2">
         <button aria-label="操作提示" onClick={() => hint(!tips)} className="flex items-center gap-2">
           <Footprints size={16} />
-          {tips ? 'WASD 移动 · 移动鼠标转向 · 按住 Alt 固定视角 · 滚轮缩放 · 点击展位换画' : '操作提示'}
+          {tips ? 'WASD 移动 · 空格小跳 · 鼠标转向 · 按住 Alt 固定视角 · 滚轮缩放 · 点击展位换画' : '操作提示'}
         </button>
         <button className="primary flex items-center gap-1" onClick={() => setEditor({ kind: 'add' })}>
           <Plus size={17} />
