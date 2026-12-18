@@ -18,7 +18,6 @@ import {
   normalizeFoldN,
   punchHole,
   RotationOriginTracker,
-  translateMask,
   type MaskPoint,
   type PunchShape,
   type StampPattern,
@@ -117,7 +116,6 @@ const FOLD_OPTIONS = [
 let lastBrushPoint: MaskPoint | null = null
 let scissorsPath: MaskPoint[] = []
 let bridgeDrag: { start: MaskPoint; end: MaskPoint } | null = null
-let translateDrag: { start: MaskPoint; dx: number; dy: number } | null = null
 
 // 连续旋转的无损原图基准缓存（跨操作/撤销保留，避免重复重采样导致边缘锯齿）
 const rotationOriginTracker = new RotationOriginTracker(40)
@@ -675,34 +673,8 @@ export const TOOLS: Tool[] = [
     id: 'transform.translate',
     label: '平移',
     group: 'transform',
-    hint: '拖动下方圆形摇杆或直接在画布上拖动实时预览，松手后生效',
+    hint: '拖动下方圆形摇杆或直接在画布上拖动，整张纸将在切割垫上无损移动（松手生效）',
     stubbed: false,
-    onPointerDown: (ctx) => {
-      if (!ctx.point) return
-      translateDrag = { start: { ...ctx.point }, dx: 0, dy: 0 }
-      ctx.setTranslatePreview(0, 0)
-    },
-    onPointerMove: (ctx) => {
-      if (!ctx.point || !translateDrag) return
-      translateDrag.dx = Math.round(ctx.point.x - translateDrag.start.x)
-      translateDrag.dy = Math.round(ctx.point.y - translateDrag.start.y)
-      ctx.setTranslatePreview(translateDrag.dx, translateDrag.dy)
-    },
-    onPointerUp: (ctx) => {
-      if (!translateDrag) return
-      const dx = ctx.point ? Math.round(ctx.point.x - translateDrag.start.x) : translateDrag.dx
-      const dy = ctx.point ? Math.round(ctx.point.y - translateDrag.start.y) : translateDrag.dy
-      translateDrag = null
-      ctx.clearTranslatePreview()
-      if (dx === 0 && dy === 0) return
-      translateMask(ctx.mask, ctx.width, ctx.height, dx, dy)
-      ctx.commit()
-      ctx.log(`平移 (${dx}, ${dy})`, { dx, dy })
-    },
-    onPointerCancel: (ctx) => {
-      translateDrag = null
-      ctx.clearTranslatePreview()
-    },
   },
   {
     id: 'view.pan',

@@ -6,7 +6,7 @@
  */
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react'
-import { DEFAULT_PAPER_COLOR, type FoldState, type Layer } from '../types/project'
+import { CANVAS_SIZE, DEFAULT_PAPER_COLOR, type FoldState, type Layer } from '../types/project'
 import { maskFromDataUrl, maskToDataUrl, maskToImageData, type MaskBuffer } from '../lib/mask'
 import {
   applyFoldedSymmetryEdit,
@@ -16,7 +16,6 @@ import {
   normalizeAngleDeg,
   normalizeFoldN,
   stampPattern,
-  translateMask,
   type StampPattern,
 } from './maskOps'
 import { drawFoldGuides, type StampDraft, type Tool, type ToolContext } from './tools'
@@ -30,8 +29,10 @@ export interface MaskCanvasHandle {
   commitStamp: (draft: StampDraft) => boolean
   /** 实时预览整体平移（不修改底层掩码、不进入撤销栈）。 */
   previewTranslate: (dx: number, dy: number) => void
-  /** 提交平移为单次操作（dx=0 且 dy=0 时仅清除预览）。 */
+  /** 提交无损平移为单次操作（实际偏移为 0 时仅清除预览）。 */
   commitTranslate: (dx: number, dy: number) => void
+  /** 将当前纸张复位到切割垫正中 (0, 0)。 */
+  resetTranslate: () => void
   /** 取消平移预览并恢复原状。 */
   cancelTranslate: () => void
   redraw: () => void
@@ -46,6 +47,7 @@ interface Props {
   onFoldChange?: (next: FoldState) => void
   stampDraft?: StampDraft | null
   onStampDraftChange?: (next: StampDraft | null) => void
+  onOffsetChange?: (layerId: string, offsetX: number, offsetY: number) => void
   onMaskChange: (layerId: string, maskDataUrl: string) => void
   onOp: (label: string, params?: Record<string, unknown>) => void
   onCommit: () => void
@@ -59,6 +61,30 @@ const STAMP_MIN_SIZE = 16
 const STAMP_MAX_SIZE = 260
 const ROTATE_STEM_SCREEN_PX = 26
 const HANDLE_HIT_SCREEN_PX = 12
+const MAT_ASPECT = 1440 / 760
+const MAT_HEIGHT_RATIO = 1.24
+
+function getPaperOffsetBounds(width: number, height: number): { maxX: number; maxY: number } {
+  const matH = height * MAT_HEIGHT_RATIO
+  const matW = matH * MAT_ASPECT
+  return {
+    maxX: Math.max(0, Math.round((matW - width * 0.88) / 2)),
+    maxY: Math.max(0, Math.round((matH - height * 0.88) / 2)),
+  }
+}
+
+function clampOffset(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): { ox: number; oy: number } {
+  const { maxX, maxY } = getPaperOffsetBounds(width, height)
+  return {
+    ox: Math.max(-maxX, Math.min(maxX, Math.round(x))),
+    oy: Math.max(-maxY, Math.min(maxY, Math.round(y))),
+  }
+}
 
 type StampHitKind = 'rotate' | 'resize' | 'move' | 'outside'
 
@@ -104,6 +130,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     onFoldChange,
     stampDraft = null,
     onStampDraftChange,
+    onOffsetChange,
     onMaskChange,
     onOp,
     onCommit,
@@ -114,21 +141,26 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const offscreenRef = useRef<HTMLCanvasElement | null>(null)
+  const woodPatternRef = useRef<CanvasPattern | null>(null)
+  const cuttingMatRef = useRef<HTMLCanvasElement | null>(null)
   const offscreenMetaRef = useRef<{ dataUrl: string; color: string; width: number; height: number } | null>(null)
   const bufferRef = useRef<(MaskBuffer & { layerId: string; dataUrl: string }) | null>(null)
   const translatePreviewRef = useRef<{ dx: number; dy: number } | null>(null)
   const viewRef = useRef({ scale: 1, ox: 0, oy: 0 })
   const dragRef = useRef<
     | { mode: 'pan' | 'tool'; x: number; y: number }
+    | { mode: 'translate'; startWorldX: number; startWorldY: number; dx: number; dy: number }
     | { mode: 'stamp'; kind: 'move' | 'resize' | 'rotate'; grabX: number; grabY: number }
     | null
   >(null)
   const fittedLayerRef = useRef<string | null>(null)
+  const sizedRef = useRef(false)
   const stampPreviewCacheRef = useRef<{ key: string; canvas: HTMLCanvasElement; padSize: number } | null>(null)
   const toolRef = useRef(tool)
   const toolParamsRef = useRef(toolParams)
   const foldRef = useRef(fold)
   const stampDraftRef = useRef(stampDraft)
+  const paperOffsetRef = useRef({ ox: 0, oy: 0 })
   toolRef.current = tool
   toolParamsRef.current = toolParams
   foldRef.current = fold
@@ -153,9 +185,9 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       const imgData = cctx.createImageData(padSize, padSize)
       for (let i = 0; i < tmpMask.length; i++) {
         if (tmpMask[i] === 0) {
-          imgData.data[i * 4] = 248
-          imgData.data[i * 4 + 1] = 241
-          imgData.data[i * 4 + 2] = 230
+          imgData.data[i * 4] = 45
+          imgData.data[i * 4 + 1] = 104
+          imgData.data[i * 4 + 2] = 92
           imgData.data[i * 4 + 3] = 232
         }
       }
@@ -169,6 +201,126 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
 
   const active = layers.find((l) => l.layerId === activeLayerId) ?? layers[0] ?? null
   const color = active?.paperColor ?? DEFAULT_PAPER_COLOR
+  const activeOffsetX = active?.offsetX ?? 0
+  const activeOffsetY = active?.offsetY ?? 0
+  paperOffsetRef.current = { ox: activeOffsetX, oy: activeOffsetY }
+
+  /** 缓存暖色原木桌面木纹贴图（与 3D 工作室原木大桌色调一致） */
+  const getWoodPattern = useCallback((ctx: CanvasRenderingContext2D): CanvasPattern | null => {
+    if (woodPatternRef.current) return woodPatternRef.current
+    const tile = document.createElement('canvas')
+    tile.width = 256
+    tile.height = 256
+    const tctx = tile.getContext('2d')
+    if (!tctx) return null
+    tctx.clearRect(0, 0, 256, 256)
+    for (let y = 0; y < 256; y += 2) {
+      const wave = Math.sin(y * 0.11) * 0.55 + Math.cos(y * 0.045) * 0.45
+      tctx.fillStyle =
+        wave > 0
+          ? `rgba(255, 214, 158, ${(0.035 + wave * 0.03).toFixed(4)})`
+          : `rgba(42, 18, 6, ${(0.06 - wave * 0.04).toFixed(4)})`
+      tctx.fillRect(0, y, 256, 1.5)
+    }
+    const pattern = ctx.createPattern(tile, 'repeat')
+    woodPatternRef.current = pattern
+    return pattern
+  }, [])
+
+  /** 缓存有限边界的 2:1 绿色刻度自愈切割垫（复刻 3D 工作室桌面切割垫的配色、网格与标尺数字） */
+  const getCuttingMatCanvas = useCallback((): HTMLCanvasElement => {
+    if (cuttingMatRef.current) return cuttingMatRef.current
+    const mw = 1440
+    const mh = 760
+    const c = document.createElement('canvas')
+    c.width = mw
+    c.height = mh
+    const g = c.getContext('2d')!
+
+    // 明亮通透的经典切割垫青绿色 + 右上台灯方向柔和提亮
+    const baseGrad = g.createRadialGradient(mw * 0.62, mh * 0.32, 40, mw * 0.5, mh * 0.5, mw * 0.72)
+    baseGrad.addColorStop(0, '#3a8071')
+    baseGrad.addColorStop(0.55, '#2f6d60')
+    baseGrad.addColorStop(1, '#265c51')
+    g.fillStyle = baseGrad
+    g.fillRect(0, 0, mw, mh)
+
+    const padX = 48
+    const padY = 44
+    const gw = mw - padX * 2
+    const gh = mh - padY * 2
+    const cols = 24
+    const rows = 12
+
+    // 细刻度格
+    g.strokeStyle = 'rgba(232, 250, 242, 0.26)'
+    g.lineWidth = 1.2
+    g.beginPath()
+    for (let i = 0; i <= cols; i++) {
+      const x = padX + (gw / cols) * i
+      g.moveTo(x, padY)
+      g.lineTo(x, padY + gh)
+    }
+    for (let j = 0; j <= rows; j++) {
+      const y = padY + (gh / rows) * j
+      g.moveTo(padX, y)
+      g.lineTo(padX + gw, y)
+    }
+    g.stroke()
+
+    // 主刻度线（每 4 格加粗）与内框
+    g.strokeStyle = 'rgba(240, 253, 246, 0.62)'
+    g.lineWidth = 2.2
+    g.strokeRect(padX, padY, gw, gh)
+    g.beginPath()
+    for (let i = 4; i < cols; i += 4) {
+      const x = padX + (gw / cols) * i
+      g.moveTo(x, padY)
+      g.lineTo(x, padY + gh)
+    }
+    for (let j = 4; j < rows; j += 4) {
+      const y = padY + (gh / rows) * j
+      g.moveTo(padX, y)
+      g.lineTo(padX + gw, y)
+    }
+    g.stroke()
+
+    // 左右 45° 对角裁切参考虚线（与 3D 切割垫一致）
+    g.strokeStyle = 'rgba(232, 250, 242, 0.26)'
+    g.lineWidth = 1.5
+    g.setLineDash([8, 8])
+    g.beginPath()
+    g.moveTo(padX, padY + gh)
+    g.lineTo(padX + gh, padY)
+    g.moveTo(padX + gw, padY + gh)
+    g.lineTo(padX + gw - gh, padY)
+    g.stroke()
+    g.setLineDash([])
+
+    // 上下及左右标尺数字
+    g.fillStyle = 'rgba(240, 253, 246, 0.76)'
+    g.font = '600 15px monospace'
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    for (let i = 0; i <= cols; i += 2) {
+      const x = padX + (gw / cols) * i
+      g.fillText(String(i), x, padY - 18)
+      g.fillText(String(i), x, padY + gh + 20)
+    }
+    for (let j = 0; j <= rows; j += 2) {
+      const y = padY + (gh / rows) * j
+      g.fillText(String(j), padX - 22, y)
+      g.fillText(String(j), padX + gw + 22, y)
+    }
+
+    // 切割垫外缘微亮倒角边
+    g.strokeStyle = 'rgba(220, 248, 236, 0.28)'
+    g.lineWidth = 2
+    g.strokeRect(1, 1, mw - 2, mh - 2)
+
+    cuttingMatRef.current = c
+    return c
+  }, [])
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current
@@ -177,15 +329,65 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     if (!ctx) return
 
     ctx.setTransform(1, 0, 0, 1, 0, 0)
-    ctx.fillStyle = '#1b1714'
+
+    // 1. 外围明亮暖胡桃木桌面（缩放或拖出切割垫边界时自然露出）
+    const cxScreen = canvas.width * 0.56
+    const cyScreen = canvas.height * 0.36
+    const outerR = Math.max(canvas.width, canvas.height) * 0.92
+    const woodGrad = ctx.createRadialGradient(cxScreen, cyScreen, 24, cxScreen, cyScreen, outerR)
+    woodGrad.addColorStop(0, '#9c6338')
+    woodGrad.addColorStop(0.55, '#7c4b27')
+    woodGrad.addColorStop(1, '#583318')
+    ctx.fillStyle = woodGrad
     ctx.fillRect(0, 0, canvas.width, canvas.height)
 
+    // 木纹随画布平移缩放联动，呈现真实木桌俯视感
+    const v = viewRef.current
+    const woodPattern = getWoodPattern(ctx)
+    if (woodPattern) {
+      ctx.save()
+      ctx.translate(v.ox, v.oy)
+      ctx.scale(v.scale, v.scale)
+      ctx.fillStyle = woodPattern
+      ctx.fillRect(
+        -v.ox / v.scale - 64,
+        -v.oy / v.scale - 64,
+        canvas.width / v.scale + 128,
+        canvas.height / v.scale + 128,
+      )
+      ctx.restore()
+    }
+
     const buf = bufferRef.current
+    const worldW = buf?.width ?? CANVAS_SIZE
+    const worldH = buf?.height ?? CANVAS_SIZE
+
+    // 2. 桌面中央有限边界的 2:1 绿色刻度切割垫（无论是否有图层，始终位于世界坐标系，随平移缩放与桌面同步运动）
+    const matCanvas = getCuttingMatCanvas()
+    const matH = worldH * MAT_HEIGHT_RATIO
+    const matW = matH * MAT_ASPECT
+    const matX = (worldW - matW) / 2
+    const matY = (worldH - matH) / 2
+
+    ctx.save()
+    ctx.translate(v.ox, v.oy)
+    ctx.scale(v.scale, v.scale)
+
+    ctx.save()
+    ctx.shadowColor = 'rgba(26, 12, 4, 0.56)'
+    ctx.shadowBlur = 26
+    ctx.shadowOffsetX = 0
+    ctx.shadowOffsetY = 10
+    ctx.imageSmoothingEnabled = true
+    ctx.drawImage(matCanvas, matX, matY, matW, matH)
+    ctx.restore()
+
     if (!buf) {
-      ctx.fillStyle = '#7a6f66'
-      ctx.font = '14px sans-serif'
+      ctx.restore()
+      ctx.fillStyle = '#f2faf5'
+      ctx.font = '14px "Noto Serif SC", "PingFang SC", sans-serif'
       ctx.textAlign = 'center'
-      ctx.fillText('尚无图层：请先在"① 输入"阶段生成剪纸', canvas.width / 2, canvas.height / 2)
+      ctx.fillText('尚无图层：请先在「① 输入」阶段生成或从零选择剪纸', canvas.width / 2, canvas.height / 2)
       return
     }
 
@@ -219,18 +421,21 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       }
     }
 
-    const v = viewRef.current
     const currentFold = foldRef.current
-    ctx.save()
-    ctx.translate(v.ox, v.oy)
-    ctx.scale(v.scale, v.scale)
-    ctx.fillStyle = '#f5efe6'
-    ctx.fillRect(0, 0, buf.width, buf.height)
+
+    // 3. 纸张局部坐标系：整张纸连同裁切边界、折痕线、印章与工具预览一起无损平移
+    const baseOffset = paperOffsetRef.current
+    const { ox: paperOx, oy: paperOy } = clampOffset(
+      baseOffset.ox + (preview ? Math.round(preview.dx) : 0),
+      baseOffset.oy + (preview ? Math.round(preview.dy) : 0),
+      buf.width,
+      buf.height,
+    )
+
+    ctx.translate(paperOx, paperOy)
     ctx.imageSmoothingEnabled = false
 
-    const offsetX = preview ? Math.round(preview.dx) : 0
-    const offsetY = preview ? Math.round(preview.dy) : 0
-
+    // 红纸剪纸直接贴合在绿色切割垫上（无白色底板，镂空处透出切割垫刻度），带柔和纸张投影
     ctx.save()
     ctx.beginPath()
     ctx.rect(0, 0, buf.width, buf.height)
@@ -239,8 +444,8 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     if (currentFold.enabled) {
       // 折叠态：非主扇区半透明显示，可用主扇区保持 100% 不透明
       ctx.save()
-      ctx.globalAlpha = 0.28
-      ctx.drawImage(off, offsetX, offsetY)
+      ctx.globalAlpha = 0.3
+      ctx.drawImage(off, 0, 0)
       ctx.restore()
 
       const cx = buf.width / 2
@@ -255,16 +460,30 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       ctx.arc(cx, cy, r, startAngle, startAngle + sectorAngle)
       ctx.closePath()
       ctx.clip()
-      ctx.drawImage(off, offsetX, offsetY)
+      ctx.shadowColor = 'rgba(8, 22, 16, 0.44)'
+      ctx.shadowBlur = 10
+      ctx.shadowOffsetX = 0
+      ctx.shadowOffsetY = 4
+      ctx.drawImage(off, 0, 0)
       ctx.restore()
     } else {
-      ctx.drawImage(off, offsetX, offsetY)
+      ctx.save()
+      ctx.shadowColor = 'rgba(8, 22, 16, 0.44)'
+      ctx.shadowBlur = 10
+      ctx.shadowOffsetX = 0
+      ctx.shadowOffsetY = 4
+      ctx.drawImage(off, 0, 0)
+      ctx.restore()
     }
     ctx.restore()
 
-    ctx.strokeStyle = 'rgba(0,0,0,0.3)'
-    ctx.lineWidth = 1 / v.scale
+    // 轻盈的纸张裁切范围参考虚线框（随纸张整体同步移动）
+    ctx.save()
+    ctx.strokeStyle = 'rgba(245, 250, 240, 0.3)'
+    ctx.lineWidth = 1.15 / v.scale
+    ctx.setLineDash([8 / v.scale, 6 / v.scale])
     ctx.strokeRect(0, 0, buf.width, buf.height)
+    ctx.restore()
 
     if (currentFold.enabled) {
       drawFoldGuides(ctx, buf.width, buf.height, currentFold.n, currentFold.angleDeg, v.scale)
@@ -385,23 +604,26 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       currentFold,
     )
     ctx.restore()
-  }, [color, getStampPreview])
+  }, [color, getCuttingMatCanvas, getStampPreview, getWoodPattern])
 
-  // 切换工具、调整参数、折叠状态或印章草稿变化时刷新画面与参考线
+  // 切换工具、调整参数、折叠状态、印章草稿或纸张偏移变化时刷新画面
   useEffect(() => {
     draw()
-  }, [tool, toolParams, fold, stampDraft, draw])
+  }, [tool, toolParams, fold, stampDraft, activeOffsetX, activeOffsetY, draw])
 
-  const fitView = useCallback(() => {
+  const fitView = useCallback((): boolean => {
     const canvas = canvasRef.current
+    if (!sizedRef.current || !canvas || canvas.width <= 0 || canvas.height <= 0) return false
     const buf = bufferRef.current
-    if (!canvas || !buf) return
-    const scale = Math.min(canvas.width / buf.width, canvas.height / buf.height) * 0.9
+    const w = buf?.width ?? CANVAS_SIZE
+    const h = buf?.height ?? CANVAS_SIZE
+    const scale = Math.min(canvas.width / w, canvas.height / h) * 0.78
     viewRef.current = {
       scale,
-      ox: (canvas.width - buf.width * scale) / 2,
-      oy: (canvas.height - buf.height * scale) / 2,
+      ox: (canvas.width - w * scale) / 2,
+      oy: (canvas.height - h * scale) / 2,
     }
+    return true
   }, [])
 
   // 活动图层或其掩码变化时，重新解码到本地缓冲
@@ -411,6 +633,9 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     if (!active) {
       bufferRef.current = null
       offscreenMetaRef.current = null
+      if (fittedLayerRef.current !== '__empty__') {
+        fittedLayerRef.current = fitView() ? '__empty__' : null
+      }
       draw()
       return
     }
@@ -431,8 +656,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
         bufferRef.current = { ...buf, layerId, dataUrl }
         offscreenMetaRef.current = null
         if (fittedLayerRef.current !== layerId) {
-          fittedLayerRef.current = layerId
-          fitView()
+          if (fitView()) fittedLayerRef.current = layerId
         }
         draw()
       })
@@ -450,11 +674,16 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     const observer = new ResizeObserver(() => {
       canvas.width = container.clientWidth
       canvas.height = container.clientHeight
+      sizedRef.current = canvas.width > 0 && canvas.height > 0
+      const targetKey = bufferRef.current?.layerId ?? '__empty__'
+      if (sizedRef.current && fittedLayerRef.current !== targetKey) {
+        if (fitView()) fittedLayerRef.current = targetKey
+      }
       draw()
     })
     observer.observe(container)
     return () => observer.disconnect()
-  }, [draw])
+  }, [draw, fitView])
 
   // 滚轮缩放（需非 passive 才能阻止页面滚动）
   useEffect(() => {
@@ -515,7 +744,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     }
   }
 
-  const toMaskPoint = (e: React.PointerEvent) => {
+  const toWorldPoint = (e: React.PointerEvent) => {
     const canvas = canvasRef.current
     if (!canvas) return null
     const rect = canvas.getBoundingClientRect()
@@ -526,8 +755,72 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     }
   }
 
+  const toMaskPoint = (e: React.PointerEvent) => {
+    const world = toWorldPoint(e)
+    const buf = bufferRef.current
+    if (!world || !buf) return world
+    const preview = translatePreviewRef.current
+    const baseOffset = paperOffsetRef.current
+    const { ox, oy } = clampOffset(
+      baseOffset.ox + (preview ? Math.round(preview.dx) : 0),
+      baseOffset.oy + (preview ? Math.round(preview.dy) : 0),
+      buf.width,
+      buf.height,
+    )
+    return {
+      x: world.x - ox,
+      y: world.y - oy,
+    }
+  }
+
+  const commitPaperOffsetDelta = useCallback(
+    (dx: number, dy: number) => {
+      translatePreviewRef.current = null
+      const buf = bufferRef.current
+      if (!buf) return
+      const base = paperOffsetRef.current
+      const { ox: nextOx, oy: nextOy } = clampOffset(
+        base.ox + Math.round(dx),
+        base.oy + Math.round(dy),
+        buf.width,
+        buf.height,
+      )
+      const appliedDx = nextOx - base.ox
+      const appliedDy = nextOy - base.oy
+      if (appliedDx === 0 && appliedDy === 0) {
+        draw()
+        return
+      }
+      onCommit()
+      paperOffsetRef.current = { ox: nextOx, oy: nextOy }
+      onOffsetChange?.(buf.layerId, nextOx, nextOy)
+      onOp(`平移 (${appliedDx}, ${appliedDy})`, {
+        dx: appliedDx,
+        dy: appliedDy,
+        offsetX: nextOx,
+        offsetY: nextOy,
+      })
+      draw()
+    },
+    [draw, onCommit, onOffsetChange, onOp],
+  )
+
   const handlePointerDown = (e: React.PointerEvent) => {
     const useTool = !readOnly && tool && tool.id !== 'view.pan' && e.button === 0
+    if (useTool && tool.id === 'transform.translate') {
+      const world = toWorldPoint(e)
+      if (!world || !bufferRef.current) return
+      dragRef.current = {
+        mode: 'translate',
+        startWorldX: world.x,
+        startWorldY: world.y,
+        dx: 0,
+        dy: 0,
+      }
+      translatePreviewRef.current = { dx: 0, dy: 0 }
+      e.currentTarget.setPointerCapture(e.pointerId)
+      return
+    }
     if (useTool && tool.id === 'cut.stamp') {
       const buf = bufferRef.current
       const pt = toMaskPoint(e)
@@ -648,6 +941,15 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       }
       return
     }
+    if (drag.mode === 'translate') {
+      const world = toWorldPoint(e)
+      if (!world) return
+      drag.dx = Math.round(world.x - drag.startWorldX)
+      drag.dy = Math.round(world.y - drag.startWorldY)
+      translatePreviewRef.current = { dx: drag.dx, dy: drag.dy }
+      draw()
+      return
+    }
     if (drag.mode === 'stamp') {
       const buf = bufferRef.current
       const existing = stampDraftRef.current
@@ -709,6 +1011,13 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId)
     }
+    if (drag?.mode === 'translate') {
+      const world = toWorldPoint(e)
+      const dx = world ? Math.round(world.x - drag.startWorldX) : drag.dx
+      const dy = world ? Math.round(world.y - drag.startWorldY) : drag.dy
+      commitPaperOffsetDelta(dx, dy)
+      return
+    }
     if (drag?.mode === 'tool') {
       const ctx = makeContext(toMaskPoint(e))
       if (ctx) tool?.onPointerUp?.(ctx)
@@ -721,6 +1030,13 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     dragRef.current = null
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId)
+    }
+    if (drag?.mode === 'translate') {
+      const world = toWorldPoint(e)
+      const dx = world ? Math.round(world.x - drag.startWorldX) : drag.dx
+      const dy = world ? Math.round(world.y - drag.startWorldY) : drag.dy
+      commitPaperOffsetDelta(dx, dy)
+      return
     }
     if (drag?.mode === 'tool') {
       const ctx = makeContext(toMaskPoint(e))
@@ -816,23 +1132,12 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
         draw()
       },
       commitTranslate: (dx: number, dy: number) => {
-        translatePreviewRef.current = null
-        const buf = bufferRef.current
-        if (!buf) return
-        const ix = Math.round(dx)
-        const iy = Math.round(dy)
-        if (ix === 0 && iy === 0) {
-          draw()
-          return
-        }
-        translateMask(buf.mask, buf.width, buf.height, ix, iy)
-        onCommit()
-        const nextUrl = maskToDataUrl(buf)
-        buf.dataUrl = nextUrl
-        offscreenMetaRef.current = null
-        onMaskChange(buf.layerId, nextUrl)
-        onOp(`平移 (${ix}, ${iy})`, { dx: ix, dy: iy })
-        draw()
+        commitPaperOffsetDelta(dx, dy)
+      },
+      resetTranslate: () => {
+        const base = paperOffsetRef.current
+        if (base.ox === 0 && base.oy === 0) return
+        commitPaperOffsetDelta(-base.ox, -base.oy)
       },
       cancelTranslate: () => {
         if (!translatePreviewRef.current) return
@@ -842,7 +1147,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       redraw: draw,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [draw, tool, toolParams, onCommit, onMaskChange, onOp],
+    [draw, tool, toolParams, commitPaperOffsetDelta, onCommit, onMaskChange, onOp],
   )
 
   return (

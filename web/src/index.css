@@ -45,6 +45,33 @@ body {
   box-shadow: 0 0 10px rgba(255, 174, 58, 0.9);
   cursor: pointer;
 }
+
+/* 统一暖木工作坊滑块样式（用于输入 / 工作台 / 导出参数面板） */
+.studio-range-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ff938b 0%, #df3f38 58%, #a61e1a 100%);
+  border: 1.5px solid rgba(255, 238, 214, 0.88);
+  box-shadow: 0 1px 6px rgba(208, 52, 45, 0.55);
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+.studio-range-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.16);
+  box-shadow: 0 0 10px rgba(240, 154, 75, 0.7);
+}
+.studio-range-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ff938b 0%, #df3f38 58%, #a61e1a 100%);
+  border: 1.5px solid rgba(255, 238, 214, 0.88);
+  box-shadow: 0 1px 6px rgba(208, 52, 45, 0.55);
+  cursor: pointer;
+}
 .studio-time-slider.night::-moz-range-thumb {
   background: radial-gradient(circle at 35% 35%, #f4f8ff 0%, #9cbcff 65%, #5c7cc2 100%);
   box-shadow: 0 0 10px rgba(145, 182, 255, 0.85);
