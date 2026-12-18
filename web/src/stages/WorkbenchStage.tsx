@@ -2,8 +2,16 @@ import { useEffect, useRef, useState } from 'react'
 import { Redo2, Undo2 } from 'lucide-react'
 import { api } from '../api/client'
 import { MaskCanvas, type MaskCanvasHandle } from '../canvas/MaskCanvas'
-import { foldStartAngleRad, normalizeFoldN, type StampPattern } from '../canvas/maskOps'
-import { TOOL_GROUPS, TOOLS, defaultParamsOf, getTool, type StampDraft, type ToolParam } from '../canvas/tools'
+import { foldActiveAnchor, type StampPattern } from '../canvas/maskOps'
+import {
+  TOOL_GROUPS,
+  TOOLS,
+  defaultParamsOf,
+  getTool,
+  resetLineFoldDraft,
+  type StampDraft,
+  type ToolParam,
+} from '../canvas/tools'
 import { Panel } from '../components/Panel'
 import { Slider } from '../components/Slider'
 import { StubBadge } from '../components/StubBadge'
@@ -11,6 +19,7 @@ import { TranslateJoystick } from '../components/TranslateJoystick'
 import { downloadDataUrl } from '../lib/image'
 import { maskFromDataUrl, maskToImageData } from '../lib/mask'
 import { useProject } from '../store/useProject'
+import { defaultFoldState } from '../types/project'
 
 function ParamField({
   param,
@@ -62,29 +71,61 @@ export function WorkbenchStage() {
 
   const tool = getTool(toolId)
   const toolParams = paramsByTool[toolId] ?? (tool ? defaultParamsOf(tool) : {})
-  const fold = project.fold ?? { enabled: false, n: 8, angleDeg: 0 }
+  const fold = project.fold ?? defaultFoldState()
+  const foldOps = fold.folds ?? []
+  let lastLineFoldIndex = -1
+  for (let i = 0; i < foldOps.length; i++) {
+    if (foldOps[i].kind === 'line') lastLineFoldIndex = i
+  }
 
   const handleUnfold = () => {
-    if (!fold.enabled) return
+    if (!fold.enabled || foldOps.length === 0) return
     canvasRef.current?.cancelTranslate()
     setStampDraft(null)
+    resetLineFoldDraft()
     commit()
     update((p) => {
-      p.fold = { enabled: false, n: p.fold.n, angleDeg: 0 }
+      p.fold = defaultFoldState()
     })
     pushOp({
       tool: 'fold.unfold',
-      label: `展开（退出 ${fold.n} 折折叠状态）`,
-      params: { n: fold.n },
+      label: `展开（退出全部 ${foldOps.length} 次折叠）`,
+      params: { foldCount: foldOps.length },
       stubbed: false,
     })
-    if (toolId === 'fold.unfold') {
+    if (toolId === 'fold.unfold' || toolId === 'fold.line' || toolId === 'fold.fold') {
       setToolId('view.pan')
     }
   }
 
+  const flipLineFoldSide = () => {
+    if (lastLineFoldIndex < 0) return
+    const target = foldOps[lastLineFoldIndex]
+    if (target.kind !== 'line') return
+    canvasRef.current?.cancelTranslate()
+    setStampDraft(null)
+    commit()
+    const nextSide: 1 | -1 = target.side === 1 ? -1 : 1
+    update((p) => {
+      const current = p.fold ?? defaultFoldState()
+      p.fold = {
+        ...current,
+        folds: current.folds.map((op, idx) =>
+          idx === lastLineFoldIndex && op.kind === 'line' ? { ...op, side: nextSide } : op,
+        ),
+      }
+      p.report = null
+    })
+    pushOp({
+      tool: 'fold.flipSide',
+      label: `第 ${lastLineFoldIndex + 1} 次直线折叠：切换可编辑侧到${nextSide === 1 ? '右侧' : '左侧'}`,
+      params: { side: nextSide, foldIndex: lastLineFoldIndex + 1 },
+      stubbed: false,
+    })
+  }
+
   const selectTool = (id: string) => {
-    if (id === 'fold.fold' && fold.enabled) return
+    if (id !== 'fold.line') resetLineFoldDraft()
     if (id === 'fold.unfold') {
       handleUnfold()
       return
@@ -121,13 +162,10 @@ export function WorkbenchStage() {
     const cy = (buf.height - 1) / 2
     let x = Math.round(cx)
     let y = Math.round(cy)
-    if (fold.enabled) {
-      // 折叠态下自动放置在当前可用主扇区中央位置，方便直接微调
-      const n = normalizeFoldN(fold.n)
-      const midAngle = foldStartAngleRad(fold.angleDeg) + Math.PI / n
-      const dist = Math.min(buf.width, buf.height) * 0.24
-      x = Math.round(cx + Math.cos(midAngle) * dist)
-      y = Math.round(cy + Math.sin(midAngle) * dist)
+    if (fold.enabled && foldOps.length > 0) {
+      const anchor = foldActiveAnchor(buf.width, buf.height, fold)
+      x = Math.round(anchor.x)
+      y = Math.round(anchor.y)
     }
     const stampParams = paramsByTool['cut.stamp'] ?? (getTool('cut.stamp') ? defaultParamsOf(getTool('cut.stamp')!) : {})
     handleStampDraftChange({
@@ -168,16 +206,7 @@ export function WorkbenchStage() {
 
   const applyCurrentTool = () => {
     if (!tool?.onApply) return
-    if (tool.id === 'fold.fold' && fold.enabled) return
     canvasRef.current?.applyTool()
-    if (tool.id === 'fold.fold' && active) {
-      // 进入折叠状态后「折叠」按钮变为不可用，自动切到裁剪工具方便直接操作
-      setToolId('cut.scissors')
-      const scissors = getTool('cut.scissors')
-      if (scissors && !paramsByTool['cut.scissors']) {
-        setParamsByTool((prev) => ({ ...prev, 'cut.scissors': defaultParamsOf(scissors) }))
-      }
-    }
   }
 
   const setParam = (key: string, value: number | string) => {
@@ -273,22 +302,18 @@ export function WorkbenchStage() {
   }
 
   return (
-    <div className="grid h-full grid-cols-[200px_1fr_320px] gap-3 p-3">
+    <div className="grid h-full min-h-0 grid-cols-[200px_1fr_320px] gap-3 overflow-hidden p-3">
       {/* 工具栏 */}
-      <div className="flex flex-col gap-3 overflow-auto">
+      <div className="flex min-h-0 min-w-0 flex-col gap-3 overflow-auto">
         {TOOL_GROUPS.map((group) => (
           <Panel key={group.id} title={group.label}>
             <div className="flex flex-col gap-1">
               {TOOLS.filter((t) => t.group === group.id).map((t) => {
-                const disabled =
-                  (t.id === 'fold.fold' && fold.enabled) ||
-                  (t.id === 'fold.unfold' && !fold.enabled)
+                const disabled = t.id === 'fold.unfold' && !fold.enabled
                 const title =
-                  t.id === 'fold.fold' && fold.enabled
-                    ? '当前已处于折叠状态，请先点击「展开」退出'
-                    : t.id === 'fold.unfold' && !fold.enabled
-                      ? '请先使用「折叠」进入折叠状态'
-                      : t.hint
+                  t.id === 'fold.unfold' && !fold.enabled
+                    ? '请先使用「对称折叠」或「直线折叠」进入折叠状态'
+                    : t.hint
                 return (
                   <button
                     key={t.id}
@@ -316,14 +341,45 @@ export function WorkbenchStage() {
       </div>
 
       {/* 画布 */}
-      <div className="flex flex-col gap-2">
+      <div className="flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs text-[#a3968a]">
             <span>工具：{tool?.label ?? '无'}</span>
-            {fold.enabled && (
-              <span className="rounded bg-[#c8102e]/20 px-2 py-0.5 text-[11px] text-[#ffd9d9]">
-                已折叠 · {fold.n} 折{fold.angleDeg !== 0 ? ` · ${fold.angleDeg}°` : ''}
-              </span>
+            {fold.enabled && foldOps.length > 0 && (
+              <>
+                <span
+                  className="rounded bg-[#c8102e]/20 px-2 py-0.5 text-[11px] text-[#ffd9d9]"
+                  title={foldOps
+                    .map((op, idx) =>
+                      op.kind === 'line'
+                        ? `${idx + 1}. 直线折叠（可编辑${op.side === 1 ? '右' : '左'}侧）`
+                        : `${idx + 1}. ${op.n} 折对称${op.angleDeg !== 0 ? ` ${op.angleDeg}°` : ''}`,
+                    )
+                    .join(' → ')}
+                >
+                  {foldOps.length === 1
+                    ? (() => {
+                        const op = foldOps[0]
+                        return op.kind === 'line'
+                          ? `已直线折叠 · 可编辑${op.side === 1 ? '右侧' : '左侧'}`
+                          : `已折叠 · ${op.n} 折${op.angleDeg !== 0 ? ` · ${op.angleDeg}°` : ''}`
+                      })()
+                    : `已折叠 · ${foldOps.length} 次（可继续折叠）`}
+                </span>
+                {lastLineFoldIndex >= 0 && (
+                  <button
+                    onClick={flipLineFoldSide}
+                    title={
+                      foldOps.length === 1
+                        ? '切换直线折叠的可编辑/保留侧'
+                        : `切换第 ${lastLineFoldIndex + 1} 次直线折叠的可编辑/保留侧`
+                    }
+                    className="rounded bg-white/10 px-2 py-0.5 text-[11px] text-[#f2e9dc] hover:bg-white/15"
+                  >
+                    切换编辑侧
+                  </button>
+                )}
+              </>
             )}
             <StubBadge show={!!tool?.stubbed} label="待实现" />
           </div>
@@ -345,7 +401,7 @@ export function WorkbenchStage() {
           </div>
         </div>
 
-        <div className="flex-1 overflow-hidden rounded-2xl border border-[#ffe0c0]/15 bg-[#140f0c] shadow-[0_14px_34px_rgba(0,0,0,0.45)]">
+        <div className="relative min-h-0 flex-1 overflow-hidden rounded-2xl border border-[#ffe0c0]/15 bg-[#140f0c] shadow-[0_14px_34px_rgba(0,0,0,0.45)]">
           <MaskCanvas
             ref={canvasRef}
             layers={project.layers}
@@ -389,7 +445,7 @@ export function WorkbenchStage() {
       </div>
 
       {/* 参数与日志 */}
-      <div className="flex flex-col gap-3 overflow-auto">
+      <div className="flex min-h-0 min-w-0 flex-col gap-3 overflow-auto">
         <Panel title="工具参数" right={<StubBadge show={!!tool?.stubbed} label="待实现" />}>
           {tool ? (
             <div className="flex flex-col gap-3">
@@ -468,11 +524,10 @@ export function WorkbenchStage() {
               )}
               {tool.onApply && (
                 <button
-                  disabled={tool.id === 'fold.fold' && fold.enabled}
                   onClick={applyCurrentTool}
                   className="rounded bg-[#c8102e] px-3 py-1.5 text-xs text-white hover:bg-[#a50e26] disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  {tool.id === 'fold.fold' ? '确定折叠' : '应用'}
+                  {tool.applyLabel ?? (tool.id === 'fold.fold' ? '确定折叠' : '应用')}
                 </button>
               )}
               {tool.todo && (

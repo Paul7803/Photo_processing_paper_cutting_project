@@ -16,6 +16,7 @@ import { maskToDataUrl, maskToImageData } from '../lib/mask'
 import { useProject } from '../store/useProject'
 import {
   CANVAS_SIZE,
+  defaultFoldState,
   defaultTransformParams,
   type SourceKind,
   type TransformParams,
@@ -157,7 +158,7 @@ export function InputStage() {
     commit()
     update((p) => {
       p.report = null
-      p.fold = { enabled: false, n: 8, angleDeg: 0 }
+      p.fold = defaultFoldState()
       p.meta.source = { kind: 'scratch', value: scratchShape }
     })
     setLayers([
@@ -207,7 +208,7 @@ export function InputStage() {
       const sourceValue = kind === 'photo' ? imageUrl : kind === 'text' ? prompt : glyph
       update((p) => {
         p.report = null
-        p.fold = { enabled: false, n: 8, angleDeg: 0 }
+        p.fold = defaultFoldState()
         p.meta.source = { kind, value: sourceValue }
       })
       setLayers(res.layers)
@@ -561,7 +562,7 @@ export function InputStage() {
                     ? '羽纹沿局部明暗和轮廓排列。若杂草被保留，试试居中主体。预览后可调整标记，再点更新预览。'
                     : '建筑模式强调梁柱和窗格。镜像适合正面拍摄、左右对称的建筑。斜拍或建筑群建议保留原视角。'
                 ) : '花鸟照片可试花鸟剪纸，楼阁和地标可试建筑剪纸。汉字支持笔画加粗与边框。'}
-                生成后进入工作台，可在右侧分析孤岛和细线。
+                生成后进入工作台，可在右侧分析孤岛和细线。已有 `.papercut.json` 工程可在顶部「导入工程」恢复；当前编辑会自动保存在本机浏览器。
               </>
             )}
           </p>

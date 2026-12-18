@@ -6,13 +6,11 @@
  */
 
 import { create } from 'zustand'
-import type { PaperShapeId } from '../canvas/paperShapes'
+import { loadProjectSession, saveProjectSession, type ProjectSession } from '../lib/projectStorage'
 import {
   createEmptyProject,
-  DEFAULT_PAPER_COLOR,
-  defaultTransformParams,
-  type SourceKind,
-  type TransformParams,
+  createInputDraft,
+  type InputDraft,
   type Layer,
   type OpEntry,
   type Project,
@@ -28,34 +26,6 @@ export const STEPS: { id: StepId; label: string; hint: string }[] = [
 ]
 
 const MAX_HISTORY = 30
-
-interface InputDraft {
-  kind: SourceKind
-  imageUrl: string
-  imageName: string
-  prompt: string
-  glyph: string
-  scratchShape: PaperShapeId
-  scratchScale: number
-  scratchPaperColor: string
-  scratchFanAngle: number
-  scratchFanInnerRatio: number
-  params: TransformParams
-}
-
-const createInputDraft = (): InputDraft => ({
-  kind: 'photo',
-  imageUrl: '',
-  imageName: '',
-  prompt: '',
-  glyph: '福',
-  scratchShape: 'circle',
-  scratchScale: 0.84,
-  scratchPaperColor: DEFAULT_PAPER_COLOR,
-  scratchFanAngle: 126,
-  scratchFanInnerRatio: 0.34,
-  params: defaultTransformParams(),
-})
 
 interface ProjectState {
   inputDraft: InputDraft
@@ -74,16 +44,19 @@ interface ProjectState {
   redo: () => void
   pushOp: (entry: Omit<OpEntry, 'id' | 'at'>) => void
   setLayers: (layers: Layer[]) => void
+  importProject: (project: Project) => void
   setBusy: (msg: string | null) => void
   setError: (msg: string | null) => void
   reset: () => void
 }
 
-export const useProject = create<ProjectState>((set, get) => ({
-  inputDraft: createInputDraft(),
+const restoredSession = loadProjectSession()
+
+export const useProject = create<ProjectState>((set) => ({
+  inputDraft: restoredSession?.inputDraft ?? createInputDraft(),
   setInputDraft: (patch) => set((s) => ({ inputDraft: { ...s.inputDraft, ...patch } })),
-  step: 'input',
-  project: createEmptyProject(),
+  step: restoredSession?.step ?? 'input',
+  project: restoredSession?.project ?? createEmptyProject(),
   past: [],
   future: [],
   busy: null,
@@ -147,11 +120,67 @@ export const useProject = create<ProjectState>((set, get) => ({
       },
     })),
 
+  importProject: (project) => {
+    const source = project.meta.source
+    const draft = createInputDraft()
+    draft.kind = source.kind
+    if (source.kind === 'photo') draft.imageUrl = source.value
+    else if (source.kind === 'text') draft.prompt = source.value
+    else if (source.kind === 'glyph' && source.value) draft.glyph = source.value
+    const imported: OpEntry = {
+      id: `op_${Date.now().toString(36)}_import`,
+      tool: 'import.project',
+      label: '导入工程 JSON',
+      params: { name: project.meta.name },
+      at: Date.now(),
+      stubbed: false,
+    }
+    set({
+      project: { ...project, ops: [imported, ...project.ops].slice(0, 200) },
+      inputDraft: draft,
+      step: 'workbench',
+      past: [],
+      future: [],
+      error: null,
+      busy: null,
+    })
+  },
+
   setBusy: (busy) => set({ busy }),
   setError: (error) => set({ error }),
 
   reset: () => set({ inputDraft: createInputDraft(), project: createEmptyProject(), past: [], future: [], step: 'input' }),
 }))
+
+let pendingSession: Omit<ProjectSession, 'version' | 'savedAt'> | null = null
+let saveTimer: number | null = null
+
+const flushSession = () => {
+  if (saveTimer !== null) {
+    window.clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  if (!pendingSession) return
+  saveProjectSession(pendingSession)
+  pendingSession = null
+}
+
+if (typeof window !== 'undefined') {
+  useProject.subscribe((state, prev) => {
+    if (
+      state.project === prev.project &&
+      state.inputDraft === prev.inputDraft &&
+      state.step === prev.step
+    ) {
+      return
+    }
+    pendingSession = { project: state.project, inputDraft: state.inputDraft, step: state.step }
+    if (saveTimer !== null) window.clearTimeout(saveTimer)
+    saveTimer = window.setTimeout(flushSession, 250)
+  })
+  window.addEventListener('pagehide', flushSession)
+  window.addEventListener('beforeunload', flushSession)
+}
 
 /** 取当前活动图层（没有图层时返回 null）。 */
 export function useActiveLayer(): Layer | null {

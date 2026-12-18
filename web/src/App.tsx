@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from './api/client'
 import { Stepper } from './components/Stepper'
+import { parseProjectJson } from './lib/projectFile'
 import { ExportStage } from './stages/ExportStage'
 import { InputStage } from './stages/InputStage'
 import { ShowcaseStage } from './stages/ShowcaseStage'
@@ -13,9 +14,11 @@ export default function App() {
   const busy = useProject((s) => s.busy)
   const error = useProject((s) => s.error)
   const setError = useProject((s) => s.setError)
+  const importProject = useProject((s) => s.importProject)
   const reset = useProject((s) => s.reset)
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [showcaseMounted, setShowcaseMounted] = useState(step === 'showcase')
+  const importInputRef = useRef<HTMLInputElement>(null)
 
   if (step === 'showcase' && !showcaseMounted) {
     setShowcaseMounted(true)
@@ -27,6 +30,19 @@ export default function App() {
       .then(setHealth)
       .catch(() => setHealth(null))
   }, [])
+
+  const handleImportProjectFile = async (file: File | undefined) => {
+    if (!file) return
+    setError(null)
+    try {
+      const project = parseProjectJson(await file.text())
+      importProject(project)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (importInputRef.current) importInputRef.current.value = ''
+    }
+  }
 
   return (
     <div className="flex h-screen flex-col bg-[#140f0c] text-[#f5eadc]">
@@ -83,6 +99,20 @@ export default function App() {
               后端未连接
             </span>
           )}
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,.papercut.json,application/json"
+            className="hidden"
+            onChange={(e) => void handleImportProjectFile(e.target.files?.[0])}
+          />
+          <button
+            onClick={() => importInputRef.current?.click()}
+            title="导入由 ④ 导出页保存的 .papercut.json 工程文件"
+            className="rounded bg-white/10 px-2.5 py-1 text-[#a3968a] hover:bg-white/15 hover:text-[#f2e9dc]"
+          >
+            导入工程
+          </button>
           <button
             type="button"
             onClick={reset}
@@ -114,7 +144,7 @@ export default function App() {
       </main>
 
       <footer className="border-t border-[#ffe0c0]/10 bg-[#150f0c] px-4 py-1.5 text-[11px] text-[#9b8977]">
-        {busy ?? '就绪 · 照片可先预览，再生成可编辑的剪纸图层'}
+        {busy ?? '就绪 · 自动保存已开启，刷新后可恢复当前作品'}
       </footer>
     </div>
   )

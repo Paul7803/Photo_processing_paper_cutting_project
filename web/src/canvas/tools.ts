@@ -6,14 +6,15 @@
  */
 
 import {
-  applyFoldedSymmetryEdit,
+  applyFoldSymmetryEdit,
   drawCapsule,
   drawDisc,
   drawPolyline,
   fillPolygon,
   foldStartAngleRad,
-  isPointInFoldSector,
-  mapPointToFoldSectors,
+  isPointInFoldRegion,
+  lineFoldNormal,
+  mapPointToFoldTargets,
   normalizeAngleDeg,
   normalizeFoldN,
   punchHole,
@@ -22,7 +23,7 @@ import {
   type PunchShape,
   type StampPattern,
 } from './maskOps'
-import type { FoldState } from '../types/project'
+import { defaultFoldState, type FoldOp, type FoldState } from '../types/project'
 
 export interface StampDraft {
   x: number
@@ -78,6 +79,8 @@ export interface Tool {
   hint: string
   /** true = 占位实现，界面会显示"待实现"徽标。 */
   stubbed: boolean
+  /** 覆盖默认的“应用”按钮文案。 */
+  applyLabel?: string
   /** 给负责人的实现提示。 */
   todo?: string
   params?: ToolParam[]
@@ -85,8 +88,8 @@ export interface Tool {
   onPointerMove?: (ctx: ToolContext) => void
   onPointerUp?: (ctx: ToolContext) => void
   onPointerCancel?: (ctx: ToolContext) => void
-  /** 一次性动作（旋转/折叠/展开等），由参数面板的"应用"按钮或工具栏动作触发。 */
-  onApply?: (ctx: ToolContext) => void
+  /** 一次性动作（旋转/折叠/展开等），由参数面板的"应用"按钮或工具栏动作触发；返回 false 表示条件未满足。 */
+  onApply?: (ctx: ToolContext) => boolean | void
   /** 可选：在掩码坐标系上绘制实时交互预览（折痕参考线、裁剪路径、连接桥预览等）。 */
   renderOverlay?: (
     ctx: CanvasRenderingContext2D,
@@ -116,6 +119,13 @@ const FOLD_OPTIONS = [
 let lastBrushPoint: MaskPoint | null = null
 let scissorsPath: MaskPoint[] = []
 let bridgeDrag: { start: MaskPoint; end: MaskPoint } | null = null
+// 直线折叠选点草稿：依次点击两个点确定折痕
+let lineFoldDraft: { a: MaskPoint; b: MaskPoint | null } | null = null
+
+/** 清除直线折叠尚未应用的选点草稿（切换工具时调用）。 */
+export function resetLineFoldDraft(): void {
+  lineFoldDraft = null
+}
 
 // 连续旋转的无损原图基准缓存（跨操作/撤销保留，避免重复重采样导致边缘锯齿）
 const rotationOriginTracker = new RotationOriginTracker(40)
@@ -130,18 +140,27 @@ function strParam(params: Record<string, unknown>, key: string, fallback: string
   return typeof v === 'string' && v.length > 0 ? v : fallback
 }
 
+/** 若当前画布全空，自动铺满一张圆形纸，兼容“空白画布直接折叠”的场景。 */
+function ensurePaperOnEmptyMask(ctx: ToolContext): void {
+  let hasPaper = false
+  for (let i = 0; i < ctx.mask.length; i++) {
+    if (ctx.mask[i] > 127) {
+      hasPaper = true
+      break
+    }
+  }
+  if (hasPaper) return
+  const cx = (ctx.width - 1) / 2
+  const cy = (ctx.height - 1) / 2
+  const maxR = Math.min(ctx.width, ctx.height) * 0.48
+  drawDisc(ctx.mask, ctx.width, ctx.height, cx, cy, maxR, 255)
+}
+
 /** 判定当前指针是否允许启动裁剪/编辑（折叠态下仅主扇区内有效，其它扇区无反应）。 */
 function canStartFoldedEdit(ctx: ToolContext): boolean {
   if (!ctx.point) return false
   if (!ctx.fold.enabled) return true
-  return isPointInFoldSector(
-    ctx.point.x,
-    ctx.point.y,
-    ctx.width,
-    ctx.height,
-    ctx.fold.n,
-    ctx.fold.angleDeg,
-  )
+  return isPointInFoldRegion(ctx.point.x, ctx.point.y, ctx.width, ctx.height, ctx.fold)
 }
 
 /**
@@ -159,12 +178,11 @@ function applyToolMaskEdit(
     normalEdit(ctx.mask)
     return true
   }
-  return applyFoldedSymmetryEdit(
+  return applyFoldSymmetryEdit(
     ctx.mask,
     ctx.width,
     ctx.height,
-    ctx.fold.n,
-    ctx.fold.angleDeg,
+    ctx.fold,
     targetValue,
     footprintEdit,
   )
@@ -181,8 +199,75 @@ function holeEditToFootprint(holeEdit: (mask: Uint8Array) => void): (footprint: 
   }
 }
 
-/** 在画布上绘制 n 折对称参考线与可操作主扇区高亮边界（支持随 angleDeg 旋转）。 */
-export function drawFoldGuides(
+/** 绘制直线折叠的折痕、可编辑侧方向箭头与两个定位点。 */
+export function drawLineFoldGuides(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  line: { x1: number; y1: number; x2: number; y2: number },
+  side: number,
+  viewScale: number,
+): void {
+  const dx = line.x2 - line.x1
+  const dy = line.y2 - line.y1
+  const len = Math.hypot(dx, dy)
+  if (len < 1e-6) return
+  const ux = dx / len
+  const uy = dy / len
+  const mx = (line.x1 + line.x2) / 2
+  const my = (line.y1 + line.y2) / 2
+  const reach = Math.hypot(width, height)
+
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(0, 0, width, height)
+  ctx.clip()
+
+  // 折痕虚线延伸至整个画布
+  ctx.strokeStyle = 'rgba(200, 16, 46, 0.82)'
+  ctx.lineWidth = 1.75 / viewScale
+  ctx.setLineDash([7 / viewScale, 4 / viewScale])
+  ctx.beginPath()
+  ctx.moveTo(mx - ux * reach, my - uy * reach)
+  ctx.lineTo(mx + ux * reach, my + uy * reach)
+  ctx.stroke()
+
+  // 可编辑侧方向箭头
+  const normal = lineFoldNormal(line, side)
+  const arrowLen = Math.min(width, height) * 0.12
+  const ax = mx + normal.x * arrowLen
+  const ay = my + normal.y * arrowLen
+  ctx.setLineDash([])
+  ctx.strokeStyle = 'rgba(200, 16, 46, 0.92)'
+  ctx.lineWidth = 1.6 / viewScale
+  ctx.beginPath()
+  ctx.moveTo(mx, my)
+  ctx.lineTo(ax, ay)
+  const head = 8 / viewScale
+  const angle = Math.atan2(normal.y, normal.x)
+  ctx.moveTo(ax, ay)
+  ctx.lineTo(ax - head * Math.cos(angle - 0.5), ay - head * Math.sin(angle - 0.5))
+  ctx.moveTo(ax, ay)
+  ctx.lineTo(ax - head * Math.cos(angle + 0.5), ay - head * Math.sin(angle + 0.5))
+  ctx.stroke()
+
+  // 两个选点定位标记
+  for (const p of [
+    { x: line.x1, y: line.y1 },
+    { x: line.x2, y: line.y2 },
+  ]) {
+    ctx.beginPath()
+    ctx.arc(p.x, p.y, 5 / viewScale, 0, Math.PI * 2)
+    ctx.fillStyle = '#fff5e6'
+    ctx.fill()
+    ctx.strokeStyle = '#c8102e'
+    ctx.lineWidth = 1.8 / viewScale
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
+function drawRadialFoldGuides(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
@@ -191,8 +276,8 @@ export function drawFoldGuides(
   viewScale: number,
 ): void {
   const n = normalizeFoldN(rawN)
-  const cx = width / 2
-  const cy = height / 2
+  const cx = (width - 1) / 2
+  const cy = (height - 1) / 2
   const r = Math.hypot(cx, cy)
   const sectorAngle = (2 * Math.PI) / n
   const startAngle = foldStartAngleRad(angleDeg)
@@ -235,55 +320,162 @@ export function drawFoldGuides(
   ctx.restore()
 }
 
+/** 按当前折叠栈绘制全部折痕参考线（每条放射/直线折叠各保留自己的折痕与可编辑方向提示）。 */
+export function drawFoldGuides(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  fold: FoldState,
+  viewScale: number,
+): void {
+  if (!fold.enabled || fold.folds.length === 0) return
+  for (const op of fold.folds) {
+    if (op.kind === 'line') {
+      drawLineFoldGuides(ctx, width, height, op.line, op.side, viewScale)
+    } else {
+      drawRadialFoldGuides(ctx, width, height, op.n, op.angleDeg, viewScale)
+    }
+  }
+}
+
 export const TOOLS: Tool[] = [
   {
     id: 'fold.fold',
-    label: '折叠',
+    label: '对称折叠',
     group: 'fold',
-    hint: '确定后进入 n 折折叠状态：非主扇区半透明锁定，主扇区操作会实时对称同步到各折',
+    hint: '确定后叠加一次 n 折折叠：与已有折痕取交集，主扇区内操作会实时对称同步到全部折痕副本',
     stubbed: false,
     params: [{ key: 'n', label: '折叠数', type: 'select', options: FOLD_OPTIONS, defaultValue: '8' }],
     onApply: (ctx) => {
-      if (ctx.fold.enabled) return
       const n = normalizeFoldN(numParam(ctx.params, 'n', 8))
-
-      // 若当前画布全空，自动铺满一张圆形纸，兼容“空白画布直接折叠”的场景
-      let hasPaper = false
-      for (let i = 0; i < ctx.mask.length; i++) {
-        if (ctx.mask[i] > 127) {
-          hasPaper = true
-          break
-        }
-      }
-      if (!hasPaper) {
-        const cx = (ctx.width - 1) / 2
-        const cy = (ctx.height - 1) / 2
-        const maxR = Math.min(ctx.width, ctx.height) * 0.48
-        drawDisc(ctx.mask, ctx.width, ctx.height, cx, cy, maxR, 255)
-      }
-
+      ensurePaperOnEmptyMask(ctx)
       ctx.commit()
-      ctx.setFold({ enabled: true, n, angleDeg: 0 })
-      ctx.log(`进入 ${n} 折折叠状态`, { n })
+      const existing = ctx.fold.folds ?? []
+      ctx.setFold({
+        enabled: true,
+        folds: [...existing, { kind: 'radial', n, angleDeg: 0 }],
+      })
+      ctx.log(`进入 ${n} 折折叠状态（第 ${existing.length + 1} 次折叠）`, {
+        n,
+        foldCount: existing.length + 1,
+      })
+      return true
     },
-    renderOverlay: (ctx, width, height, params, viewScale, fold) => {
-      if (fold.enabled) return
+    renderOverlay: (ctx, width, height, params, viewScale) => {
       const n = normalizeFoldN(numParam(params, 'n', 8))
-      drawFoldGuides(ctx, width, height, n, 0, viewScale)
+      drawRadialFoldGuides(ctx, width, height, n, 0, viewScale)
+    },
+  },
+  {
+    id: 'fold.line',
+    label: '直线折叠',
+    group: 'fold',
+    hint: '在画布依次点击两点确定折痕直线（可沿对角线），选定可编辑侧后点「确定直线折叠」；可多次叠加折痕，编辑时同步镜像到全部折痕副本',
+    stubbed: false,
+    applyLabel: '确定直线折叠',
+    params: [
+      {
+        key: 'keepSide',
+        label: '可编辑侧（保留侧）',
+        type: 'select',
+        options: [
+          { label: 'A→B 右侧（默认）', value: '1' },
+          { label: 'A→B 左侧', value: '-1' },
+        ],
+        defaultValue: '1',
+      },
+    ],
+    onPointerDown: (ctx) => {
+      if (!ctx.point) return
+      if (!lineFoldDraft || lineFoldDraft.b) {
+        lineFoldDraft = { a: { ...ctx.point }, b: null }
+      } else {
+        if (Math.hypot(ctx.point.x - lineFoldDraft.a.x, ctx.point.y - lineFoldDraft.a.y) < 8) {
+          ctx.redraw()
+          return
+        }
+        lineFoldDraft = { a: lineFoldDraft.a, b: { ...ctx.point } }
+      }
+      ctx.redraw()
+    },
+    onApply: (ctx) => {
+      if (!lineFoldDraft || !lineFoldDraft.b) {
+        ctx.redraw()
+        return false
+      }
+      const a = lineFoldDraft.a
+      const b = lineFoldDraft.b
+      if (Math.hypot(b.x - a.x, b.y - a.y) < 8) {
+        ctx.redraw()
+        return false
+      }
+      const side = strParam(ctx.params, 'keepSide', '1') === '-1' ? -1 : 1
+      const line = { x1: a.x, y1: a.y, x2: b.x, y2: b.y }
+      ensurePaperOnEmptyMask(ctx)
+      ctx.commit()
+      const existing = ctx.fold.folds ?? []
+      const next: FoldOp[] = [...existing, { kind: 'line', line, side }]
+      ctx.setFold({ enabled: true, folds: next })
+      lineFoldDraft = null
+      ctx.log(`直线折叠（保留${side === 1 ? '右侧' : '左侧'}，第 ${next.length} 次折叠）`, {
+        x1: Math.round(line.x1),
+        y1: Math.round(line.y1),
+        x2: Math.round(line.x2),
+        y2: Math.round(line.y2),
+        side,
+        foldCount: next.length,
+      })
+      return true
+    },
+    renderOverlay: (ctx, width, height, params, viewScale) => {
+      const side = strParam(params, 'keepSide', '1') === '-1' ? -1 : 1
+      const draft = lineFoldDraft
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(0, 0, width, height)
+      ctx.clip()
+      if (draft?.b) {
+        drawLineFoldGuides(ctx, width, height, { x1: draft.a.x, y1: draft.a.y, x2: draft.b.x, y2: draft.b.y }, side, viewScale)
+      } else if (draft) {
+        ctx.beginPath()
+        ctx.arc(draft.a.x, draft.a.y, 5 / viewScale, 0, Math.PI * 2)
+        ctx.fillStyle = '#fff5e6'
+        ctx.fill()
+        ctx.strokeStyle = '#c8102e'
+        ctx.lineWidth = 1.8 / viewScale
+        ctx.stroke()
+      }
+      const tip = !draft
+        ? '直线折叠：在画布点击第 1 个点'
+        : !draft.b
+          ? '直线折叠：再点击第 2 个点确定折痕，随后点「确定直线折叠」'
+          : '折痕已确定：可重新点击选点，或点「确定直线折叠」应用'
+      ctx.font = `${13 / viewScale}px sans-serif`
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'top'
+      ctx.lineWidth = 3.5 / viewScale
+      ctx.strokeStyle = 'rgba(245, 239, 230, 0.92)'
+      ctx.fillStyle = '#7a1b25'
+      const tx = 10 / viewScale
+      const ty = 10 / viewScale
+      ctx.strokeText(tip, tx, ty)
+      ctx.fillText(tip, tx, ty)
+      ctx.restore()
     },
   },
   {
     id: 'fold.unfold',
     label: '展开',
     group: 'fold',
-    hint: '退出折叠状态，恢复整张剪纸的完整不透明显示与自由编辑',
+    hint: '退出全部折叠状态，恢复整张剪纸的完整不透明显示与自由编辑（用撤销可逐次退回上一折）',
     stubbed: false,
     onApply: (ctx) => {
-      if (!ctx.fold.enabled) return
-      const n = ctx.fold.n
+      const folds = ctx.fold.folds ?? []
+      if (!ctx.fold.enabled || folds.length === 0) return false
       ctx.commit()
-      ctx.setFold({ enabled: false, n, angleDeg: 0 })
-      ctx.log(`展开（退出 ${n} 折折叠状态）`, { n })
+      ctx.setFold(defaultFoldState())
+      ctx.log(`展开（退出全部 ${folds.length} 次折叠）`, { foldCount: folds.length })
+      return true
     },
   },
   {
@@ -377,15 +569,15 @@ export const TOOLS: Tool[] = [
         return
       }
 
-      // 折叠状态下同步预览全部 n 个扇区的裁剪虚线
-      const n = normalizeFoldN(fold.n)
-      const perSector: MaskPoint[][] = Array.from({ length: n }, () => [])
+      // 折叠状态下同步预览全部对称位置（放射折叠 n 个扇区 / 直线折叠镜像）的裁剪虚线
+      const count = mapPointToFoldTargets(scissorsPath[0].x, scissorsPath[0].y, width, height, fold).length
+      const perTarget: MaskPoint[][] = Array.from({ length: count }, () => [])
       for (const p of scissorsPath) {
-        const mapped = mapPointToFoldSectors(p.x, p.y, width, height, n, fold.angleDeg)
-        for (let k = 0; k < n; k++) perSector[k].push(mapped[k])
+        const mapped = mapPointToFoldTargets(p.x, p.y, width, height, fold)
+        for (let k = 0; k < count; k++) perTarget[k].push(mapped[k])
       }
-      for (let k = 0; k < n; k++) {
-        drawStrokePath(perSector[k], k === 0 ? 1 : 0.4)
+      for (let k = 0; k < count; k++) {
+        drawStrokePath(perTarget[k], k === 0 ? 1 : 0.4)
       }
     },
   },
@@ -609,10 +801,9 @@ export const TOOLS: Tool[] = [
         drawSeg(bridgeDrag.start, bridgeDrag.end, 0.7)
         return
       }
-      const n = normalizeFoldN(fold.n)
-      const starts = mapPointToFoldSectors(bridgeDrag.start.x, bridgeDrag.start.y, width, height, n, fold.angleDeg)
-      const ends = mapPointToFoldSectors(bridgeDrag.end.x, bridgeDrag.end.y, width, height, n, fold.angleDeg)
-      for (let k = 0; k < n; k++) {
+      const starts = mapPointToFoldTargets(bridgeDrag.start.x, bridgeDrag.start.y, width, height, fold)
+      const ends = mapPointToFoldTargets(bridgeDrag.end.x, bridgeDrag.end.y, width, height, fold)
+      for (let k = 0; k < starts.length; k++) {
         drawSeg(starts[k], ends[k], k === 0 ? 0.72 : 0.3)
       }
     },
@@ -645,7 +836,7 @@ export const TOOLS: Tool[] = [
     id: 'transform.rotate',
     label: '旋转',
     group: 'transform',
-    hint: '绕画布中心平滑旋转（折叠状态下可用扇区会同步旋转）',
+    hint: '绕画布中心平滑旋转（折叠状态下可用扇区与直线折痕会同步旋转）',
     stubbed: false,
     params: [{ key: 'angle', label: '角度(°)', type: 'number', min: -180, max: 180, step: 1, defaultValue: 15 }],
     onApply: (ctx) => {
@@ -660,11 +851,34 @@ export const TOOLS: Tool[] = [
       )
       const nextKey = ctx.commit()
       rotationOriginTracker.record(nextKey, origin)
-      if (ctx.fold.enabled) {
-        ctx.setFold({
-          ...ctx.fold,
-          angleDeg: normalizeAngleDeg(ctx.fold.angleDeg + angle),
+      if (ctx.fold.enabled && ctx.fold.folds.length > 0) {
+        const cx = (ctx.width - 1) / 2
+        const cy = (ctx.height - 1) / 2
+        const rad = (angle * Math.PI) / 180
+        const cos = Math.cos(rad)
+        const sin = Math.sin(rad)
+        const rot = (p: MaskPoint): MaskPoint => {
+          const dx = p.x - cx
+          const dy = p.y - cy
+          return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos }
+        }
+        const nextFolds: FoldOp[] = ctx.fold.folds.map((op) => {
+          if (op.kind === 'line') {
+            const p1 = rot({ x: op.line.x1, y: op.line.y1 })
+            const p2 = rot({ x: op.line.x2, y: op.line.y2 })
+            return {
+              kind: 'line',
+              line: { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y },
+              side: op.side,
+            }
+          }
+          return {
+            kind: 'radial',
+            n: op.n,
+            angleDeg: normalizeAngleDeg(op.angleDeg + angle),
+          }
         })
+        ctx.setFold({ ...ctx.fold, folds: nextFolds })
       }
       ctx.log(`旋转 ${angle}°`, { angle, totalAngle: origin.totalAngle })
     },

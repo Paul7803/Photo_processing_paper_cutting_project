@@ -7,6 +7,8 @@
  * - 所有写入严格保持二值（0 或 255），不做抗锯齿插值
  */
 
+import type { FoldLine, FoldState } from '../types/project'
+
 export interface MaskPoint {
   x: number
   y: number
@@ -666,6 +668,647 @@ export function applyFoldedSymmetryEdit(
   }
 
   return true
+}
+
+/** 点到直线折痕的有向叉积（正=有向线 A→B 的右侧，屏幕坐标 y 向下）。 */
+function lineFoldCross(line: FoldLine, x: number, y: number): number {
+  const dx = line.x2 - line.x1
+  const dy = line.y2 - line.y1
+  return dx * (y - line.y1) - dy * (x - line.x1)
+}
+
+/** 点是否位于直线折叠的可编辑/保留侧（折痕线上的点两侧均视为可编辑）。 */
+export function isPointInLineFoldSide(
+  x: number,
+  y: number,
+  line: FoldLine,
+  side: number,
+): boolean {
+  const len = Math.hypot(line.x2 - line.x1, line.y2 - line.y1)
+  if (len < 1e-6) return true
+  return lineFoldCross(line, x, y) * side >= -1e-6 * len - 1e-6
+}
+
+/** 将点关于直线折痕做镜像反射。 */
+export function reflectPointAcrossLine(x: number, y: number, line: FoldLine): MaskPoint {
+  const dx = line.x2 - line.x1
+  const dy = line.y2 - line.y1
+  const den = dx * dx + dy * dy
+  if (den < 1e-9) return { x, y }
+  const t = ((x - line.x1) * dx + (y - line.y1) * dy) / den
+  const px = line.x1 + t * dx
+  const py = line.y1 + t * dy
+  return { x: 2 * px - x, y: 2 * py - y }
+}
+
+/** 直线折叠中指向可编辑侧的单位法向量。 */
+export function lineFoldNormal(line: FoldLine, side: number): MaskPoint {
+  const dx = line.x2 - line.x1
+  const dy = line.y2 - line.y1
+  const len = Math.hypot(dx, dy)
+  if (len < 1e-6) return { x: 0, y: 0 }
+  return { x: (-dy / len) * side, y: (dx / len) * side }
+}
+
+/** 判断点是否位于全部折痕叠加后的可编辑区域（放射折叠主扇区 ∩ 直线折叠半平面）。 */
+function isPointInFoldStack(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  folds: FoldState['folds'],
+): boolean {
+  const cx = (width - 1) / 2
+  const cy = (height - 1) / 2
+  for (const op of folds) {
+    if (op.kind === 'line') {
+      if (!isPointInLineFoldSide(x, y, op.line, op.side)) return false
+    } else {
+      const n = normalizeFoldN(op.n)
+      const sectorAngle = TWO_PI / n
+      if (!isInPrimarySector(x - cx, y - cy, sectorAngle, foldStartAngleRad(op.angleDeg))) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+/** 判断点是否在折叠后允许编辑的区域内（所有已应用折痕可编辑区域的交集）。 */
+export function isPointInFoldRegion(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  fold: FoldState,
+): boolean {
+  if (!fold.enabled || fold.folds.length === 0) return true
+  return isPointInFoldStack(x, y, width, height, fold.folds)
+}
+
+export interface FoldTransform {
+  /** 2x3 等距仿射矩阵：x' = m00*x + m01*y + tx, y' = m10*x + m11*y + ty */
+  m00: number
+  m01: number
+  m10: number
+  m11: number
+  tx: number
+  ty: number
+}
+
+const IDENTITY_TRANSFORM: FoldTransform = { m00: 1, m01: 0, m10: 0, m11: 1, tx: 0, ty: 0 }
+const MAX_FOLD_TRANSFORMS = 128
+
+function applyFoldTransform(t: FoldTransform, x: number, y: number): MaskPoint {
+  return {
+    x: t.m00 * x + t.m01 * y + t.tx,
+    y: t.m10 * x + t.m11 * y + t.ty,
+  }
+}
+
+function reflectLineTransform(line: FoldLine): FoldTransform {
+  const dx = line.x2 - line.x1
+  const dy = line.y2 - line.y1
+  const len = Math.hypot(dx, dy)
+  if (len < 1e-6) return IDENTITY_TRANSFORM
+  const ux = dx / len
+  const uy = dy / len
+  const m00 = ux * ux - uy * uy
+  const m01 = 2 * ux * uy
+  const m10 = m01
+  const m11 = uy * uy - ux * ux
+  return {
+    m00,
+    m01,
+    m10,
+    m11,
+    tx: line.x1 - (m00 * line.x1 + m01 * line.y1),
+    ty: line.y1 - (m10 * line.x1 + m11 * line.y1),
+  }
+}
+
+function reflectAxisTransform(cx: number, cy: number, axisAngle: number): FoldTransform {
+  const ux = Math.cos(axisAngle)
+  const uy = Math.sin(axisAngle)
+  const m00 = ux * ux - uy * uy
+  const m01 = 2 * ux * uy
+  const m10 = m01
+  const m11 = uy * uy - ux * ux
+  return {
+    m00,
+    m01,
+    m10,
+    m11,
+    tx: cx - (m00 * cx + m01 * cy),
+    ty: cy - (m10 * cx + m11 * cy),
+  }
+}
+
+function composeTransforms(after: FoldTransform, before: FoldTransform): FoldTransform {
+  return {
+    m00: after.m00 * before.m00 + after.m01 * before.m10,
+    m01: after.m00 * before.m01 + after.m01 * before.m11,
+    m10: after.m10 * before.m00 + after.m11 * before.m10,
+    m11: after.m10 * before.m01 + after.m11 * before.m11,
+    tx: after.m00 * before.tx + after.m01 * before.ty + after.tx,
+    ty: after.m10 * before.tx + after.m11 * before.ty + after.ty,
+  }
+}
+
+function invertFoldTransform(t: FoldTransform): FoldTransform {
+  // 所有生成元都是等距变换，逆矩阵的线性部分等于转置
+  return {
+    m00: t.m00,
+    m01: t.m10,
+    m10: t.m01,
+    m11: t.m11,
+    tx: -(t.m00 * t.tx + t.m10 * t.ty),
+    ty: -(t.m01 * t.tx + t.m11 * t.ty),
+  }
+}
+
+function transformKey(t: FoldTransform): string {
+  return [t.m00, t.m01, t.m10, t.m11, t.tx, t.ty]
+    .map((v) => Math.round(v * 1000))
+    .join(',')
+}
+
+function foldGenerators(fold: FoldState, width: number, height: number): FoldTransform[] {
+  const cx = (width - 1) / 2
+  const cy = (height - 1) / 2
+  const gens: FoldTransform[] = []
+  for (const op of fold.folds) {
+    if (op.kind === 'line') {
+      gens.push(reflectLineTransform(op.line))
+    } else {
+      const n = normalizeFoldN(op.n)
+      const sectorAngle = TWO_PI / n
+      const startAngle = foldStartAngleRad(op.angleDeg)
+      gens.push(reflectAxisTransform(cx, cy, startAngle))
+      if (n > 2) gens.push(reflectAxisTransform(cx, cy, startAngle + sectorAngle))
+    }
+  }
+  return gens
+}
+
+/**
+ * 计算全部已应用折痕生成的对称变换群（含恒等变换，恒等变换位于首位）。
+ * 单条折痕时与旧的放射/直线折叠映射一致；多条折痕时取生成元闭包，自动支持叠加镜像。
+ */
+export function foldSymmetryTransforms(
+  width: number,
+  height: number,
+  fold: FoldState,
+): FoldTransform[] {
+  const folds = fold.folds ?? []
+  if (folds.length === 0) return [IDENTITY_TRANSFORM]
+  const gens = foldGenerators({ ...fold, folds }, width, height)
+  const result: FoldTransform[] = [IDENTITY_TRANSFORM]
+  const seen = new Set<string>([transformKey(IDENTITY_TRANSFORM)])
+  for (let i = 0; i < result.length && result.length < MAX_FOLD_TRANSFORMS; i++) {
+    const cur = result[i]
+    for (const gen of gens) {
+      const next = composeTransforms(gen, cur)
+      const key = transformKey(next)
+      if (seen.has(key)) continue
+      seen.add(key)
+      result.push(next)
+      if (result.length >= MAX_FOLD_TRANSFORMS) break
+    }
+  }
+  return result
+}
+
+/** 将可编辑区内的点映射到全部对称位置（支持多次折叠叠加）。 */
+export function mapPointToFoldTargets(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  fold: FoldState,
+): MaskPoint[] {
+  const folds = fold.folds ?? []
+  if (folds.length === 0) return [{ x, y }]
+  if (folds.length === 1) {
+    const op = folds[0]
+    if (op.kind === 'line') {
+      return [{ x, y }, reflectPointAcrossLine(x, y, op.line)]
+    }
+    return mapPointToFoldSectors(x, y, width, height, op.n, op.angleDeg)
+  }
+  const transforms = foldSymmetryTransforms(width, height, fold)
+  const out: MaskPoint[] = []
+  for (const t of transforms) {
+    const p = applyFoldTransform(t, x, y)
+    if (out.some((q) => Math.abs(q.x - p.x) < 0.25 && Math.abs(q.y - p.y) < 0.25)) continue
+    out.push(p)
+    if (out.length >= MAX_FOLD_TRANSFORMS) break
+  }
+  return out.length > 0 ? out : [{ x, y }]
+}
+
+/** 用直线折痕的可编辑半平面裁剪画布矩形，返回用于 Canvas clip 的多边形顶点。 */
+export function lineFoldClipPolygon(
+  width: number,
+  height: number,
+  line: FoldLine,
+  side: number,
+): MaskPoint[] {
+  const dx = line.x2 - line.x1
+  const dy = line.y2 - line.y1
+  if (Math.hypot(dx, dy) < 1e-6) {
+    return [
+      { x: 0, y: 0 },
+      { x: width, y: 0 },
+      { x: width, y: height },
+      { x: 0, y: height },
+    ]
+  }
+  const rect: MaskPoint[] = [
+    { x: 0, y: 0 },
+    { x: width, y: 0 },
+    { x: width, y: height },
+    { x: 0, y: height },
+  ]
+  const signed = (p: MaskPoint) => lineFoldCross(line, p.x, p.y) * side
+  const out: MaskPoint[] = []
+  for (let i = 0; i < rect.length; i++) {
+    const a = rect[i]
+    const b = rect[(i + 1) % rect.length]
+    const fa = signed(a)
+    const fb = signed(b)
+    const inA = fa >= -1e-9
+    const inB = fb >= -1e-9
+    if (inA) out.push(a)
+    if (inA !== inB) {
+      const t = fa / (fa - fb)
+      out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
+    }
+  }
+  return out
+}
+
+/** 在直线折叠的可编辑半平面内选一个合适锚点（用于默认放置印章）。 */
+export function lineFoldActiveAnchor(
+  line: FoldLine,
+  side: number,
+  width: number,
+  height: number,
+): MaskPoint {
+  const mid = { x: (line.x1 + line.x2) / 2, y: (line.y1 + line.y2) / 2 }
+  const normal = lineFoldNormal(line, side)
+  const base = Math.min(width, height)
+  for (const frac of [0.18, 0.12, 0.07, 0.03]) {
+    const p = { x: mid.x + normal.x * base * frac, y: mid.y + normal.y * base * frac }
+    if (
+      p.x >= 2 &&
+      p.x <= width - 3 &&
+      p.y >= 2 &&
+      p.y <= height - 3 &&
+      isPointInLineFoldSide(p.x, p.y, line, side)
+    ) {
+      return p
+    }
+  }
+  const center = { x: (width - 1) / 2, y: (height - 1) / 2 }
+  if (isPointInLineFoldSide(center.x, center.y, line, side)) return center
+  const len = Math.max(1e-6, Math.hypot(line.x2 - line.x1, line.y2 - line.y1))
+  let best = mid
+  let bestScore = -Infinity
+  for (let gy = 1; gy <= 5; gy++) {
+    for (let gx = 1; gx <= 5; gx++) {
+      const p = { x: (width * gx) / 6, y: (height * gy) / 6 }
+      if (!isPointInLineFoldSide(p.x, p.y, line, side)) continue
+      const distLine = Math.abs(lineFoldCross(line, p.x, p.y)) / len
+      const distCenter = Math.hypot(p.x - center.x, p.y - center.y)
+      const score = distLine - distCenter * 0.25
+      if (score > bestScore) {
+        bestScore = score
+        best = p
+      }
+    }
+  }
+  return best
+}
+
+/**
+ * 直线折叠编辑：将 footprint 严格裁剪到可编辑半平面，并关于折痕镜像写入另一侧。
+ * 与 applyFoldedSymmetryEdit 保持相同的足迹与紧凑包围盒策略，拖拽画笔也能实时镜像。
+ */
+export function applyLineFoldSymmetryEdit(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  line: FoldLine,
+  side: number,
+  targetValue: 0 | 255,
+  drawFootprint: (footprint: Uint8Array) => void,
+): boolean {
+  if (Math.hypot(line.x2 - line.x1, line.y2 - line.y1) < 1e-6) return false
+
+  const footprint = new Uint8Array(width * height)
+  drawFootprint(footprint)
+
+  let minX = width
+  let maxX = -1
+  let minY = height
+  let maxY = -1
+  for (let y = 0; y < height; y++) {
+    const row = y * width
+    for (let x = 0; x < width; x++) {
+      if (footprint[row + x] <= 127) continue
+      if (!isPointInLineFoldSide(x, y, line, side)) {
+        footprint[row + x] = 0
+        continue
+      }
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
+    }
+  }
+  if (maxX < minX || maxY < minY) return false
+
+  // 1) 写入可编辑侧
+  for (let y = minY; y <= maxY; y++) {
+    const row = y * width
+    for (let x = minX; x <= maxX; x++) {
+      if (footprint[row + x] > 127) mask[row + x] = targetValue
+    }
+  }
+
+  // 2) 关于折痕镜像写入另一侧（反射为等距仿射变换，包围盒由 4 个角点决定）
+  const padMinX = Math.max(0, minX - 2)
+  const padMaxX = Math.min(width - 1, maxX + 2)
+  const padMinY = Math.max(0, minY - 2)
+  const padMaxY = Math.min(height - 1, maxY + 2)
+  const corners: MaskPoint[] = [
+    reflectPointAcrossLine(padMinX, padMinY, line),
+    reflectPointAcrossLine(padMaxX, padMinY, line),
+    reflectPointAcrossLine(padMinX, padMaxY, line),
+    reflectPointAcrossLine(padMaxX, padMaxY, line),
+  ]
+  let bMinX = width
+  let bMaxX = -1
+  let bMinY = height
+  let bMaxY = -1
+  for (const c of corners) {
+    if (c.x < bMinX) bMinX = c.x
+    if (c.x > bMaxX) bMaxX = c.x
+    if (c.y < bMinY) bMinY = c.y
+    if (c.y > bMaxY) bMaxY = c.y
+  }
+  bMinX = Math.max(0, Math.floor(bMinX) - 2)
+  bMaxX = Math.min(width - 1, Math.ceil(bMaxX) + 2)
+  bMinY = Math.max(0, Math.floor(bMinY) - 2)
+  bMaxY = Math.min(height - 1, Math.ceil(bMaxY) + 2)
+
+  for (let y = bMinY; y <= bMaxY; y++) {
+    const row = y * width
+    for (let x = bMinX; x <= bMaxX; x++) {
+      const src = reflectPointAcrossLine(x, y, line)
+      if (src.x < padMinX - 1 || src.x > padMaxX + 1 || src.y < padMinY - 1 || src.y > padMaxY + 1) {
+        continue
+      }
+      const x0 = Math.floor(src.x)
+      const y0 = Math.floor(src.y)
+      const fx = src.x - x0
+      const fy = src.y - y0
+      let validWeight = 0
+      let hitWeight = 0
+      for (let j = 0; j <= 1; j++) {
+        const iy = y0 + j
+        const wy = j === 0 ? 1 - fy : fy
+        if (wy <= 0) continue
+        for (let i = 0; i <= 1; i++) {
+          const ix = x0 + i
+          const wx = i === 0 ? 1 - fx : fx
+          const w = wx * wy
+          if (w <= 0) continue
+          if (ix < 0 || ix >= width || iy < 0 || iy >= height) continue
+          validWeight += w
+          if (footprint[iy * width + ix] > 127) hitWeight += w
+        }
+      }
+      if (validWeight > 1e-6) {
+        if (hitWeight / validWeight >= 0.5) mask[row + x] = targetValue
+      } else {
+        const rx = Math.round(src.x)
+        const ry = Math.round(src.y)
+        if (rx >= 0 && rx < width && ry >= 0 && ry < height && footprint[ry * width + rx] > 127) {
+          mask[row + x] = targetValue
+        }
+      }
+    }
+  }
+
+  return true
+}
+
+/** 在全部折痕叠加后的可编辑区域内选一个默认印章锚点。 */
+export function foldActiveAnchor(width: number, height: number, fold: FoldState): MaskPoint {
+  const folds = fold.folds ?? []
+  const cx = (width - 1) / 2
+  const cy = (height - 1) / 2
+  if (folds.length === 0) return { x: cx, y: cy }
+  if (folds.length === 1) {
+    const op = folds[0]
+    if (op.kind === 'line') return lineFoldActiveAnchor(op.line, op.side, width, height)
+    const n = normalizeFoldN(op.n)
+    const midAngle = foldStartAngleRad(op.angleDeg) + Math.PI / n
+    const dist = Math.min(width, height) * 0.24
+    const p = { x: cx + Math.cos(midAngle) * dist, y: cy + Math.sin(midAngle) * dist }
+    if (
+      p.x >= 2 &&
+      p.x <= width - 3 &&
+      p.y >= 2 &&
+      p.y <= height - 3 &&
+      isPointInFoldStack(p.x, p.y, width, height, folds)
+    ) {
+      return p
+    }
+  }
+  // 多次折叠：在画布网格内采样，取可编辑区域重心附近的有效点
+  const grid = 24
+  const active: MaskPoint[] = []
+  let sumX = 0
+  let sumY = 0
+  for (let gy = 1; gy < grid; gy++) {
+    const y = (height * gy) / grid
+    for (let gx = 1; gx < grid; gx++) {
+      const x = (width * gx) / grid
+      if (!isPointInFoldStack(x, y, width, height, folds)) continue
+      active.push({ x, y })
+      sumX += x
+      sumY += y
+    }
+  }
+  if (active.length === 0) return { x: cx, y: cy }
+  const meanX = sumX / active.length
+  const meanY = sumY / active.length
+  let best = active[0]
+  let bestDist = Infinity
+  for (const p of active) {
+    const d = (p.x - meanX) ** 2 + (p.y - meanY) ** 2
+    if (d < bestDist) {
+      bestDist = d
+      best = p
+    }
+  }
+  return best
+}
+
+/** 多次折叠叠加编辑：裁剪到全部可编辑区域交集，再按对称变换群写入全部镜像副本。 */
+function applyFoldStackSymmetryEdit(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  fold: FoldState,
+  targetValue: 0 | 255,
+  drawFootprint: (footprint: Uint8Array) => void,
+): boolean {
+  const footprint = new Uint8Array(width * height)
+  drawFootprint(footprint)
+
+  let minX = width
+  let maxX = -1
+  let minY = height
+  let maxY = -1
+  for (let y = 0; y < height; y++) {
+    const row = y * width
+    for (let x = 0; x < width; x++) {
+      if (footprint[row + x] <= 127) continue
+      if (!isPointInFoldStack(x, y, width, height, fold.folds)) {
+        footprint[row + x] = 0
+        continue
+      }
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
+    }
+  }
+  if (maxX < minX || maxY < minY) return false
+
+  const padMinX = Math.max(0, minX - 2)
+  const padMaxX = Math.min(width - 1, maxX + 2)
+  const padMinY = Math.max(0, minY - 2)
+  const padMaxY = Math.min(height - 1, maxY + 2)
+  const srcCorners: MaskPoint[] = [
+    { x: padMinX, y: padMinY },
+    { x: padMaxX, y: padMinY },
+    { x: padMinX, y: padMaxY },
+    { x: padMaxX, y: padMaxY },
+  ]
+  const transforms = foldSymmetryTransforms(width, height, fold)
+
+  for (const t of transforms) {
+    const inv = invertFoldTransform(t)
+    let bMinX = Infinity
+    let bMaxX = -Infinity
+    let bMinY = Infinity
+    let bMaxY = -Infinity
+    for (const c of srcCorners) {
+      const p = applyFoldTransform(t, c.x, c.y)
+      if (p.x < bMinX) bMinX = p.x
+      if (p.x > bMaxX) bMaxX = p.x
+      if (p.y < bMinY) bMinY = p.y
+      if (p.y > bMaxY) bMaxY = p.y
+    }
+    const x0 = Math.max(0, Math.floor(bMinX) - 2)
+    const x1 = Math.min(width - 1, Math.ceil(bMaxX) + 2)
+    const y0 = Math.max(0, Math.floor(bMinY) - 2)
+    const y1 = Math.min(height - 1, Math.ceil(bMaxY) + 2)
+    if (x1 < x0 || y1 < y0) continue
+
+    for (let y = y0; y <= y1; y++) {
+      const row = y * width
+      for (let x = x0; x <= x1; x++) {
+        const src = applyFoldTransform(inv, x, y)
+        if (
+          src.x < padMinX - 1 ||
+          src.x > padMaxX + 1 ||
+          src.y < padMinY - 1 ||
+          src.y > padMaxY + 1
+        ) {
+          continue
+        }
+        const fx0 = Math.floor(src.x)
+        const fy0 = Math.floor(src.y)
+        const fx = src.x - fx0
+        const fy = src.y - fy0
+        let validWeight = 0
+        let hitWeight = 0
+        for (let j = 0; j <= 1; j++) {
+          const iy = fy0 + j
+          const wy = j === 0 ? 1 - fy : fy
+          if (wy <= 0) continue
+          for (let i = 0; i <= 1; i++) {
+            const ix = fx0 + i
+            const wx = i === 0 ? 1 - fx : fx
+            const w = wx * wy
+            if (w <= 0) continue
+            if (ix < 0 || ix >= width || iy < 0 || iy >= height) continue
+            validWeight += w
+            if (footprint[iy * width + ix] > 127) hitWeight += w
+          }
+        }
+        if (validWeight > 1e-6) {
+          if (hitWeight / validWeight >= 0.5) mask[row + x] = targetValue
+        } else {
+          const rx = Math.round(src.x)
+          const ry = Math.round(src.y)
+          if (
+            rx >= 0 &&
+            rx < width &&
+            ry >= 0 &&
+            ry < height &&
+            footprint[ry * width + rx] > 127
+          ) {
+            mask[row + x] = targetValue
+          }
+        }
+      }
+    }
+  }
+  return true
+}
+
+/** 按当前折叠栈执行对称编辑（单次折叠走原有快速路径，多次折叠走组合对称群）。 */
+export function applyFoldSymmetryEdit(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  fold: FoldState,
+  targetValue: 0 | 255,
+  drawFootprint: (footprint: Uint8Array) => void,
+): boolean {
+  const folds = fold.folds ?? []
+  if (folds.length === 0) return false
+  if (folds.length === 1) {
+    const op = folds[0]
+    if (op.kind === 'line') {
+      return applyLineFoldSymmetryEdit(
+        mask,
+        width,
+        height,
+        op.line,
+        op.side,
+        targetValue,
+        drawFootprint,
+      )
+    }
+    return applyFoldedSymmetryEdit(
+      mask,
+      width,
+      height,
+      op.n,
+      op.angleDeg,
+      targetValue,
+      drawFootprint,
+    )
+  }
+  return applyFoldStackSymmetryEdit(mask, width, height, fold, targetValue, drawFootprint)
 }
 
 /**

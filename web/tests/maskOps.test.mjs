@@ -2,11 +2,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  applyFoldSymmetryEdit,
   applyFoldedSymmetryEdit,
   drawDisc,
   foldToSector,
+  isPointInFoldRegion,
   isPointInFoldSector,
   mapPointToFoldSectors,
+  mapPointToFoldTargets,
+  reflectPointAcrossLine,
   rotateMask,
   RotationOriginTracker,
   stampPattern,
@@ -276,6 +280,150 @@ test('applyFoldedSymmetryEdit ignores edits outside active sector and mirrors in
   for (const pt of mapPointToFoldSectors(rotHit.x, rotHit.y, size, size, 8, 45)) {
     assert.equal(rotatedWork[Math.round(pt.y) * size + Math.round(pt.x)], 0)
   }
+})
+
+test('line fold reflects points across arbitrary crease lines', () => {
+  // 对角线 y=x：坐标互换
+  const diagonal = { x1: 0, y1: 0, x2: 100, y2: 100 }
+  assert.deepEqual(reflectPointAcrossLine(20, 70, diagonal), { x: 70, y: 20 })
+  // 竖直线 x=80：水平翻转
+  const vertical = { x1: 80, y1: 0, x2: 80, y2: 255 }
+  const mirrored = reflectPointAcrossLine(20, 50, vertical)
+  assert.ok(Math.abs(mirrored.x - 140) < 1e-6)
+  assert.ok(Math.abs(mirrored.y - 50) < 1e-6)
+
+  const fold = {
+    enabled: true,
+    folds: [{ kind: 'line', line: diagonal, side: -1 }],
+  }
+  // (200,60) 在对角线左上方（side=-1 可编辑），(60,200) 在锁定侧
+  assert.equal(isPointInFoldRegion(200, 60, 256, 256, fold), true)
+  assert.equal(isPointInFoldRegion(60, 200, 256, 256, fold), false)
+  const targets = mapPointToFoldTargets(200, 60, 256, 256, fold)
+  assert.equal(targets.length, 2)
+  assert.deepEqual(targets[0], { x: 200, y: 60 })
+  assert.deepEqual(targets[1], { x: 60, y: 200 })
+})
+
+test('applyFoldSymmetryEdit line mode ignores locked-side edits and mirrors diagonal edits', () => {
+  const size = 256
+  const fold = {
+    enabled: true,
+    folds: [
+      {
+        kind: 'line',
+        line: { x1: 0, y1: 0, x2: size - 1, y2: size - 1 },
+        side: -1,
+      },
+    ],
+  }
+  const work = new Uint8Array(size * size).fill(255)
+
+  // 在锁定侧操作应被忽略
+  const ignored = applyFoldSymmetryEdit(work, size, size, fold, 0, (fp) => {
+    drawDisc(fp, size, size, 60, 200, 10, 255)
+  })
+  assert.equal(ignored, false)
+  assert.equal(countPaper(work), size * size)
+
+  // 在可编辑侧挖洞，应同时镜像到对角线另一侧
+  const applied = applyFoldSymmetryEdit(work, size, size, fold, 0, (fp) => {
+    drawDisc(fp, size, size, 200, 60, 10, 255)
+  })
+  assert.equal(applied, true)
+  assert.equal(work[60 * size + 200], 0)
+  assert.equal(work[200 * size + 60], 0)
+  const holes = size * size - countPaper(work)
+  assert.ok(holes > 400 && holes < 900, `unexpected mirrored hole area: ${holes}`)
+  // 折痕中心与未操作区域保持纸面完整
+  assert.equal(work[128 * size + 128], 255)
+  assert.equal(work[40 * size + 200], 255)
+
+  // 补纸动作同样镜像恢复两侧
+  const patched = applyFoldSymmetryEdit(work, size, size, fold, 255, (fp) => {
+    drawDisc(fp, size, size, 200, 60, 12, 255)
+  })
+  assert.equal(patched, true)
+  assert.equal(work[60 * size + 200], 255)
+  assert.equal(work[200 * size + 60], 255)
+})
+
+test('applyFoldSymmetryEdit line mode supports off-center vertical crease', () => {
+  const size = 96
+  const fold = {
+    enabled: true,
+    folds: [
+      {
+        kind: 'line',
+        line: { x1: 32, y1: 0, x2: 32, y2: size - 1 },
+        side: 1,
+      },
+    ],
+  }
+  const work = new Uint8Array(size * size).fill(255)
+  // side=1 保留 x < 32 的左侧
+  const applied = applyFoldSymmetryEdit(work, size, size, fold, 0, (fp) => {
+    drawDisc(fp, size, size, 20, 40, 6, 255)
+  })
+  assert.equal(applied, true)
+  // 关于 x=32 镜像：x -> 64 - x，中心 (20,40) -> (44,40)
+  assert.equal(work[40 * size + 20], 0)
+  assert.equal(work[40 * size + 44], 0)
+  const ignored = applyFoldSymmetryEdit(work, size, size, fold, 0, (fp) => {
+    drawDisc(fp, size, size, 70, 40, 6, 255)
+  })
+  assert.equal(ignored, false)
+})
+
+test('multi-fold stack clips to intersection and mirrors edits across all creases', () => {
+  const size = 128
+  // 横向折痕 y=64 保留 y>=64（side=1），纵向折痕 x=64 保留 x>=64（side=-1）
+  // 可编辑区域 = 右下象限
+  const fold = {
+    enabled: true,
+    folds: [
+      { kind: 'line', line: { x1: 0, y1: 64, x2: size - 1, y2: 64 }, side: 1 },
+      { kind: 'line', line: { x1: 64, y1: 0, x2: 64, y2: size - 1 }, side: -1 },
+    ],
+  }
+  const work = new Uint8Array(size * size).fill(255)
+
+  // 锁定区域（左下/右上/左上）操作应全部被拒绝
+  for (const [x, y] of [
+    [30, 100],
+    [100, 30],
+    [30, 30],
+  ]) {
+    const ignored = applyFoldSymmetryEdit(work, size, size, fold, 0, (fp) => {
+      drawDisc(fp, size, size, x, y, 6, 255)
+    })
+    assert.equal(ignored, false, `edit at locked (${x},${y}) should be ignored`)
+  }
+  assert.equal(countPaper(work), size * size)
+
+  // 可编辑象限内挖洞，应同步镜像到全部 4 个象限
+  const applied = applyFoldSymmetryEdit(work, size, size, fold, 0, (fp) => {
+    drawDisc(fp, size, size, 96, 96, 8, 255)
+  })
+  assert.equal(applied, true)
+  for (const [x, y] of [
+    [96, 96],
+    [32, 96],
+    [96, 32],
+    [32, 32],
+  ]) {
+    assert.equal(work[y * size + x], 0, `mirrored hole missing at (${x},${y})`)
+  }
+  assert.equal(work[40 * size + 40], 255)
+
+  // 多点映射应去重后返回 4 个对称位置
+  const targets = mapPointToFoldTargets(96, 88, size, size, fold)
+  assert.equal(targets.length, 4)
+  const centers = new Set(targets.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`))
+  assert.deepEqual(
+    [...centers].sort(),
+    ['32,40', '32,88', '96,40', '96,88'],
+  )
 })
 
 test('stampPattern supports arbitrary rotation angles across all four traditional patterns', () => {
