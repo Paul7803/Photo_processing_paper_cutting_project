@@ -345,7 +345,7 @@ export function WorkbenchStage() {
           </div>
         </div>
 
-        <div className="flex-1 overflow-hidden rounded-lg border border-white/10">
+        <div className="flex-1 overflow-hidden rounded-2xl border border-[#ffe0c0]/15 bg-[#140f0c] shadow-[0_14px_34px_rgba(0,0,0,0.45)]">
           <MaskCanvas
             ref={canvasRef}
             layers={project.layers}
@@ -360,6 +360,15 @@ export function WorkbenchStage() {
             }
             stampDraft={toolId === 'cut.stamp' ? stampDraft : null}
             onStampDraftChange={handleStampDraftChange}
+            onOffsetChange={(layerId, offsetX, offsetY) =>
+              update((p) => {
+                const layer = p.layers.find((l) => l.layerId === layerId)
+                if (layer) {
+                  layer.offsetX = offsetX
+                  layer.offsetY = offsetY
+                }
+              })
+            }
             onCommit={commit}
             onMaskChange={(layerId, maskDataUrl) =>
               update((p) => {
@@ -386,12 +395,28 @@ export function WorkbenchStage() {
             <div className="flex flex-col gap-3">
               <p className="text-xs text-[#a3968a]">{tool.hint}</p>
               {tool.id === 'transform.translate' && (
-                <TranslateJoystick
-                  disabled={!active}
-                  onPreview={(dx, dy) => canvasRef.current?.previewTranslate(dx, dy)}
-                  onCommit={(dx, dy) => canvasRef.current?.commitTranslate(dx, dy)}
-                  onCancel={() => canvasRef.current?.cancelTranslate()}
-                />
+                <div className="flex flex-col gap-2.5">
+                  <TranslateJoystick
+                    disabled={!active}
+                    onPreview={(dx, dy) => canvasRef.current?.previewTranslate(dx, dy)}
+                    onCommit={(dx, dy) => canvasRef.current?.commitTranslate(dx, dy)}
+                    onCancel={() => canvasRef.current?.cancelTranslate()}
+                  />
+                  {active && ((active.offsetX ?? 0) !== 0 || (active.offsetY ?? 0) !== 0) && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-[#ffe0c0]/12 bg-[#14110f] px-2.5 py-1.5 text-[11px]">
+                      <span className="font-mono tabular-nums text-[#a3968a]">
+                        当前偏移 ({active.offsetX ?? 0}, {active.offsetY ?? 0})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => canvasRef.current?.resetTranslate()}
+                        className="rounded bg-white/10 px-2 py-0.5 text-[#ffebd0] transition hover:bg-white/15"
+                      >
+                        复位居中
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
               {tool.params?.map((p) => (
                 <ParamField

@@ -17,6 +17,9 @@ export interface Layer {
   lightIntensity: number
   maskDataUrl: string
   visible: boolean
+  /** 纸张在切割垫上的无损摆放偏移（像素，默认 0）。 */
+  offsetX?: number
+  offsetY?: number
 }
 
 export interface PhotoGuide {
