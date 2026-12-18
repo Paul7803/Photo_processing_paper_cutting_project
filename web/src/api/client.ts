@@ -29,6 +29,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     try {
       const body = JSON.parse(text)
       if (typeof body.detail === 'string') detail = body.detail
+      else if (Array.isArray(body.detail)) {
+        detail = body.detail
+          .map((item: { loc?: (string | number)[]; msg?: string }) => {
+            const field = item.loc?.filter((part) => part !== 'body').join('.') ?? ''
+            return item.msg ? `${field ? `${field}: ` : ''}${item.msg}` : JSON.stringify(item)
+          })
+          .join('; ')
+      }
     } catch { /* Proxy errors may be plain text. */ }
     throw new Error(detail || `${res.status} ${res.statusText}`)
   }

@@ -180,12 +180,15 @@ export function InputStage() {
           )}
 
           {kind === 'text' && (
-            <textarea
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder="例如：一只戴斗笠的熊猫，背景是祥云与松枝"
-              className="h-40 w-full resize-none rounded border border-white/10 bg-[#14110f] p-3 text-sm text-[#f2e9dc] outline-none focus:border-[#c8102e]"
-            />
+            <div className="space-y-2">
+              <textarea
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder="例如：一只戴斗笠的熊猫，背景是祥云与松枝"
+                className="h-40 w-full resize-none rounded border border-white/10 bg-[#14110f] p-3 text-sm text-[#f2e9dc] outline-none focus:border-[#c8102e]"
+              />
+              <p className="text-xs text-[#a3968a]">自然语言生成阶段尚未实现（占位），请先使用「照片」或「汉字」。</p>
+            </div>
           )}
 
           {kind === 'glyph' && (
@@ -255,24 +258,28 @@ export function InputStage() {
               </>
             ) : (
               <>
-                <Slider
-                  label="细节层级"
-                  value={params.detail}
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  onChange={(v) => setParam('detail', v)}
-                  format={(v) => v.toFixed(2)}
-                />
-                <Slider
-                  label="线条粗细"
-                  value={params.lineWidth}
-                  min={0.1}
-                  max={5}
-                  step={0.1}
-                  onChange={(v) => setParam('lineWidth', v)}
-                  format={(v) => `${v.toFixed(1)}×`}
-                />
+                {kind === 'photo' && (
+                  <Slider
+                    label="细节层级"
+                    value={params.detail}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    onChange={(v) => setParam('detail', v)}
+                    format={(v) => v.toFixed(2)}
+                  />
+                )}
+                {kind !== 'text' && (
+                  <Slider
+                    label="线条粗细"
+                    value={params.lineWidth}
+                    min={0.1}
+                    max={5}
+                    step={0.1}
+                    onChange={(v) => setParam('lineWidth', v)}
+                    format={(v) => `${v.toFixed(1)}×`}
+                  />
+                )}
               </>
             )}
             {kind === 'photo' && params.mode === 'silhouette' && <>

@@ -96,8 +96,8 @@ export function WorkbenchStage() {
     setError(null)
     setBusy('正在自动补桥…')
     try {
-      commit()
       const res = await api.bridge(active.maskDataUrl, minWidth)
+      commit()
       update((p) => {
         const layer = p.layers.find((l) => l.layerId === active.layerId)
         if (layer) layer.maskDataUrl = res.maskDataUrl
