@@ -5,7 +5,7 @@ import { parseProjectJson } from './lib/projectFile'
 import { ExportStage } from './stages/ExportStage'
 import { InputStage } from './stages/InputStage'
 import { ShowcaseStage } from './stages/ShowcaseStage'
-import { WorkbenchStage } from './stages/WorkbenchStage'
+import { useShowcaseStore } from './showcase/store/useShowcaseStore'
 import { useProject } from './store/useProject'
 import type { HealthResponse } from './types/project'
 
@@ -36,6 +36,9 @@ export default function App() {
     setError(null)
     try {
       const project = parseProjectJson(await file.text())
+      const showcase = useShowcaseStore.getState()
+      showcase.closeLampCreator()
+      showcase.setActiveZone('paper')
       importProject(project)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -108,7 +111,7 @@ export default function App() {
           />
           <button
             onClick={() => importInputRef.current?.click()}
-            title="导入由 ④ 导出页保存的 .papercut.json 工程文件"
+            title="导入由导出页保存的 .papercut.json 工程文件"
             className="rounded bg-white/10 px-2.5 py-1 text-[#a3968a] hover:bg-white/15 hover:text-[#f2e9dc]"
           >
             导入工程
@@ -134,7 +137,6 @@ export default function App() {
 
       <main className="relative flex-1 overflow-hidden">
         {step === 'input' && <InputStage />}
-        {step === 'workbench' && <WorkbenchStage />}
         {showcaseMounted && (
           <div className={step === 'showcase' ? 'h-full w-full' : 'hidden'}>
             <ShowcaseStage active={step === 'showcase'} />

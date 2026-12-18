@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Redo2, Undo2 } from 'lucide-react'
+import { ArrowLeft, Redo2, Scissors, Undo2 } from 'lucide-react'
 import { api } from '../api/client'
 import { MaskCanvas, type MaskCanvasHandle } from '../canvas/MaskCanvas'
 import { foldActiveAnchor, type StampPattern } from '../canvas/maskOps'
@@ -60,8 +60,15 @@ function ParamField({
   )
 }
 
-export function WorkbenchStage() {
-  const { project, busy, update, commit, undo, redo, pushOp, setBusy, setError } = useProject()
+export function WorkbenchStage({
+  onExit,
+  surfaceRect = null,
+}: {
+  onExit?: () => void
+  /** 展示页 3D 切割垫投影到画布容器中的屏幕矩形 */
+  surfaceRect?: { x: number; y: number; width: number; height: number } | null
+} = {}) {
+  const { project, busy, update, commit, undo, redo, pushOp, setBusy, setError, setStep } = useProject()
   const canvasRef = useRef<MaskCanvasHandle>(null)
 
   const [toolId, setToolId] = useState<string>('view.pan')
@@ -302,9 +309,38 @@ export function WorkbenchStage() {
   }
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-[200px_1fr_320px] gap-3 overflow-hidden p-3">
+    <div className="pointer-events-none absolute inset-0 z-20">
+      <div className="pointer-events-auto absolute left-3 top-3 z-30 flex min-w-0 items-center gap-2 rounded-full border border-[#ffe0c0]/16 bg-[#18120f]/78 px-3 py-1.5 shadow-[0_8px_26px_rgba(0,0,0,0.36)] backdrop-blur-md">
+        <Scissors className="h-4 w-4 shrink-0 text-[#f5b95b]" />
+        <span className="font-serif-cn shrink-0 text-sm font-semibold tracking-wider text-[#ffebd0]">
+          桌面剪纸
+        </span>
+        <span className="hidden truncate text-[11.5px] text-[#d6c2ac]/75 xl:inline">
+          直接在桌面切割垫上操作 · 修改会同步到展示与导出
+        </span>
+        {project.layers.length === 0 && (
+          <button
+            type="button"
+            onClick={() => setStep('input')}
+            className="ml-1 shrink-0 rounded-full bg-gradient-to-b from-[#df3f38] to-[#c22c26] px-2.5 py-1 text-[11px] font-medium text-white transition hover:brightness-110"
+          >
+            去 ① 输入生成纸稿
+          </button>
+        )}
+      </div>
+      {onExit && (
+        <button
+          type="button"
+          onClick={onExit}
+          className="pointer-events-auto absolute right-3 top-3 z-30 inline-flex items-center gap-1 rounded-full border border-[#ffe0c0]/16 bg-[#18120f]/78 px-3 py-1.5 text-[11px] text-[#f2e9dc] shadow-[0_8px_26px_rgba(0,0,0,0.36)] backdrop-blur-md transition hover:bg-[#241a14]/90"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          返回全景
+        </button>
+      )}
+      <div className="contents">
       {/* 工具栏 */}
-      <div className="flex min-h-0 min-w-0 flex-col gap-3 overflow-auto">
+      <div className="pointer-events-auto absolute bottom-3 left-3 top-16 z-20 flex w-[150px] min-h-0 min-w-0 flex-col gap-3 overflow-auto sm:w-[170px] lg:w-[190px]">
         {TOOL_GROUPS.map((group) => (
           <Panel key={group.id} title={group.label}>
             <div className="flex flex-col gap-1">
@@ -341,10 +377,10 @@ export function WorkbenchStage() {
       </div>
 
       {/* 画布 */}
-      <div className="flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs text-[#a3968a]">
-            <span>工具：{tool?.label ?? '无'}</span>
+      <div className="contents">
+        <div className="pointer-events-auto absolute left-1/2 top-3 z-30 flex w-max max-w-[calc(100vw-360px)] -translate-x-1/2 flex-wrap items-center justify-between gap-1.5 rounded-full border border-[#ffe0c0]/16 bg-[#18120f]/78 px-3 py-1.5 text-xs text-[#d6c2ac] shadow-[0_8px_26px_rgba(0,0,0,0.36)] backdrop-blur-md">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-[#a3968a]">
+            <span className="shrink-0">工具：{tool?.label ?? '无'}</span>
             {fold.enabled && foldOps.length > 0 && (
               <>
                 <span
@@ -401,9 +437,15 @@ export function WorkbenchStage() {
           </div>
         </div>
 
-        <div className="relative min-h-0 flex-1 overflow-hidden rounded-2xl border border-[#ffe0c0]/15 bg-[#140f0c] shadow-[0_14px_34px_rgba(0,0,0,0.45)]">
+        <div
+          className={`absolute inset-0 z-0 overflow-hidden transition-opacity duration-200 ${
+            surfaceRect ? 'pointer-events-auto' : 'pointer-events-none opacity-0'
+          }`}
+        >
           <MaskCanvas
             ref={canvasRef}
+            glassBackground={false}
+            surfaceRect={surfaceRect}
             layers={project.layers}
             activeLayerId={project.activeLayerId}
             tool={tool}
@@ -439,13 +481,13 @@ export function WorkbenchStage() {
           />
         </div>
 
-        <p className="text-[11px] text-[#7a6f66]">
+        <p className="pointer-events-none absolute bottom-1.5 left-1/2 z-20 hidden -translate-x-1/2 whitespace-nowrap rounded-full bg-[#18120f]/65 px-3 py-1 text-[11px] text-[#f0dfcb]/85 backdrop-blur-md sm:block">
           滚轮缩放 · 左键使用当前工具 · 选中"平移视图"或按住中键/右键拖动可平移
         </p>
       </div>
 
       {/* 参数与日志 */}
-      <div className="flex min-h-0 min-w-0 flex-col gap-3 overflow-auto">
+      <div className="pointer-events-auto absolute bottom-3 right-3 top-16 z-20 flex w-[230px] min-h-0 min-w-0 flex-col gap-3 overflow-auto sm:w-[260px] lg:w-[300px]">
         <Panel title="工具参数" right={<StubBadge show={!!tool?.stubbed} label="待实现" />}>
           {tool ? (
             <div className="flex flex-col gap-3">
@@ -636,6 +678,7 @@ export function WorkbenchStage() {
             </ul>
           )}
         </Panel>
+      </div>
       </div>
     </div>
   )

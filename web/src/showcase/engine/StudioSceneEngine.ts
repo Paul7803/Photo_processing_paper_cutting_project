@@ -79,6 +79,15 @@ export interface StudioEngineCallbacks {
   onTimeAutoAdvance?: (nextMinutes: number) => void
   onProgress?: (progress: StudioBootProgress) => void
   onReady?: () => void
+  /** 俯视桌面剪纸时，3D 切割垫投影到画布容器中的屏幕矩形（用于把 2D 画布直接贴合到桌面垫子上） */
+  onPaperSurfaceChange?: (rect: PaperSurfaceRect | null) => void
+}
+
+export interface PaperSurfaceRect {
+  x: number
+  y: number
+  width: number
+  height: number
 }
 
 /** 让出一次浏览器绘制帧，确保加载进度与动画在重任务间隙实时刷新。 */
@@ -124,11 +133,19 @@ const WIN_H = WIN_Y1 - WIN_Y0
 const WIN_CX = (WIN_X0 + WIN_X1) / 2
 const WIN_CY = (WIN_Y0 + WIN_Y1) / 2
 const FRIEZE_WIDTH = 5.6
+const PAPER_MAT_CENTER = new THREE.Vector3(-0.6, TABLE_Y + 0.003, -0.23)
+const PAPER_MAT_WIDTH = 0.88
+const PAPER_MAT_DEPTH = 0.44
 
 /** 工作室视角预设 */
 const CAMERA_PRESETS: Record<StudioZone, CameraPreset> = {
   overview: { pos: new THREE.Vector3(-0.56, 1.56, 3.74), target: new THREE.Vector3(0.2, 1.38, -1.65) },
   workbench: { pos: new THREE.Vector3(-0.74, 1.44, 1.24), target: new THREE.Vector3(-0.62, 0.92, -0.35) },
+  // 垂直俯视桌面：目标位于桌面切割垫中央，进入时按视口自适应相机距离与正上方朝向
+  paper: {
+    pos: new THREE.Vector3(PAPER_MAT_CENTER.x, PAPER_MAT_CENTER.y + 0.62, PAPER_MAT_CENTER.z),
+    target: PAPER_MAT_CENTER.clone(),
+  },
   gallery: { pos: new THREE.Vector3(0.88, 1.66, 0.45), target: new THREE.Vector3(3.75, 1.66, -0.15) },
   animate: { pos: new THREE.Vector3(-1.32, 1.66, -0.58), target: new THREE.Vector3(-3.75, 1.66, -1.18) },
   frieze: {
@@ -185,6 +202,8 @@ export class StudioSceneEngine {
   private selectedExhibitionId: string | null = null
   private lampsBuildVersion = 0
   private galleryBuildVersion = 0
+  private paperFocusActive = false
+  private paperHiddenProps: THREE.Object3D[] = []
 
   // 相机平滑过渡与时间状态
   private camLerp: {
@@ -192,6 +211,9 @@ export class StudioSceneEngine {
     endPos: THREE.Vector3
     startTarget: THREE.Vector3
     endTarget: THREE.Vector3
+    startUp?: THREE.Vector3
+    endUp?: THREE.Vector3
+    paper?: boolean
     t: number
   } | null = null
 
@@ -241,7 +263,8 @@ export class StudioSceneEngine {
     this.controls.maxDistance = 6.8
     this.controls.minDistance = 0.72
     this.controls.maxPolarAngle = Math.PI * 0.56
-    this.controls.minPolarAngle = Math.PI * 0.22
+    // 允许真正接近垂直俯视桌面，实现桌面加工视角
+    this.controls.minPolarAngle = Math.PI * 0.03
 
     this.camera.position.copy(CAMERA_PRESETS.overview.pos)
     this.controls.target.copy(CAMERA_PRESETS.overview.target)
@@ -364,7 +387,9 @@ export class StudioSceneEngine {
         if (initial.selectedExhibitionId !== undefined) {
           this.setSelectedExhibition(initial.selectedExhibitionId)
         }
-        if (initial.activeZone === 'frieze') this.focusZone('frieze')
+        if (initial.activeZone === 'frieze' || initial.activeZone === 'paper') {
+          this.focusZone(initial.activeZone)
+        }
 
         this.clock.connect(document)
         this.bindPointerEvents()
@@ -406,23 +431,132 @@ export class StudioSceneEngine {
     this.courtyard.setMode(active, blocked, placing)
   }
 
-  /** 平滑飞行切换至指定功能区视角 */
+  /** 清空 OrbitControls 残余旋转/平移/缩放惯性 */
+  private clearControlsInertia(): void {
+    const controls = this.controls as unknown as {
+      _sphericalDelta?: THREE.Spherical
+      _panOffset?: THREE.Vector3
+      _scale?: number
+    }
+    controls._sphericalDelta?.set(0, 0, 0)
+    controls._panOffset?.set(0, 0, 0)
+    if (typeof controls._scale === 'number') controls._scale = 1
+  }
+
+  /** 同步 OrbitControls 内部上轴四元数并清空残余惯性，避免切换俯视/返回时视角漂移 */
+  private syncControlsOrbitAxis(): void {
+    const controls = this.controls as unknown as {
+      _quat?: THREE.Quaternion
+      _quatInverse?: THREE.Quaternion
+    }
+    if (controls._quat) {
+      controls._quat.setFromUnitVectors(this.camera.up, new THREE.Vector3(0, 1, 0))
+    }
+    if (controls._quat && controls._quatInverse) {
+      controls._quatInverse.copy(controls._quat).invert()
+    }
+    this.clearControlsInertia()
+  }
+
+  /** 切换功能区视角：桌面剪纸采用自然平滑运镜，落点严格标正为正上方俯视 */
   focusZone(zone: StudioZone): void {
+    const enteringPaper = zone === 'paper'
+    // 点击桌面与状态同步可能连续触发同一次切换，正在飞入时忽略重复调用
+    if (enteringPaper && this.paperFocusActive && this.camLerp?.paper) return
+
     const preset = CAMERA_PRESETS[zone] ?? CAMERA_PRESETS.overview
     const endPos = preset.pos.clone()
+    const endTarget = preset.target.clone()
+    const leavingPaper = this.paperFocusActive && !enteringPaper
+
+    // 俯视桌面加工时锁定旋转并隐藏桌面杂物，把 3D 自带的切割垫完整露出来
+    this.paperFocusActive = enteringPaper
+    this.controls.enableRotate = !enteringPaper
+    this.placedLampsGroup.visible = !enteringPaper
+    for (const obj of this.paperHiddenProps) obj.visible = !enteringPaper
+
+    if (enteringPaper) {
+      this.controls.minDistance = 0.28
+      const w = this.container.clientWidth || window.innerWidth || 1
+      const h = this.container.clientHeight || window.innerHeight || 1
+      const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))
+      const pxPerMeter = Math.min(
+        (w * 0.8) / PAPER_MAT_WIDTH,
+        (h * 0.78) / PAPER_MAT_DEPTH,
+      )
+      const distance = Math.max(0.42, h / (2 * tanHalf * pxPerMeter))
+      endTarget.copy(PAPER_MAT_CENTER)
+      endPos.copy(PAPER_MAT_CENTER).add(new THREE.Vector3(0, distance, 0))
+    } else {
+      this.controls.minDistance = 0.72
+      this.callbacks.onPaperSurfaceChange?.(null)
+      if (!leavingPaper) this.camera.up.set(0, 1, 0)
+    }
     if (zone === 'frieze') {
       // Fit both ends of the scroll when the studio is in a narrow window.
       const halfFov = THREE.MathUtils.degToRad(this.camera.fov / 2)
       const distance = (FRIEZE_WIDTH + 0.65) / (2 * this.camera.aspect * Math.tan(halfFov))
       endPos.z = Math.max(BACK_Z + 0.7, Math.min(endPos.z, FRONT_Z - distance))
     }
+
+    if (enteringPaper || leavingPaper) {
+      this.clearControlsInertia()
+      this.camLerp = {
+        startPos: this.camera.position.clone(),
+        endPos,
+        startTarget: this.controls.target.clone(),
+        endTarget,
+        startUp: this.camera.up.clone(),
+        endUp: enteringPaper ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, 1, 0),
+        paper: true,
+        t: 0,
+      }
+      return
+    }
+
     this.camLerp = {
       startPos: this.camera.position.clone(),
       endPos,
       startTarget: this.controls.target.clone(),
-      endTarget: preset.target.clone(),
+      endTarget,
       t: 0,
     }
+  }
+
+  /** 把 3D 切割垫四角投影为画布容器内的屏幕像素矩形 */
+  private emitPaperSurfaceRect(): void {
+    if (!this.paperFocusActive) return
+    const w = this.container.clientWidth
+    const h = this.container.clientHeight
+    if (w <= 0 || h <= 0) return
+    this.camera.updateMatrixWorld()
+    const halfW = PAPER_MAT_WIDTH / 2
+    const halfD = PAPER_MAT_DEPTH / 2
+    const pts = [
+      [-halfW, -halfD],
+      [halfW, -halfD],
+      [halfW, halfD],
+      [-halfW, halfD],
+    ].map(([dx, dz]) => {
+      const v = new THREE.Vector3(PAPER_MAT_CENTER.x + dx, PAPER_MAT_CENTER.y, PAPER_MAT_CENTER.z + dz)
+      return v.project(this.camera)
+    })
+    let minX = Infinity
+    let maxX = -Infinity
+    let minY = Infinity
+    let maxY = -Infinity
+    for (const p of pts) {
+      minX = Math.min(minX, p.x)
+      maxX = Math.max(maxX, p.x)
+      minY = Math.min(minY, p.y)
+      maxY = Math.max(maxY, p.y)
+    }
+    this.callbacks.onPaperSurfaceChange?.({
+      x: ((minX + 1) / 2) * w,
+      y: ((1 - maxY) / 2) * h,
+      width: ((maxX - minX) / 2) * w,
+      height: ((maxY - minY) / 2) * h,
+    })
   }
 
   /** 点击单件窗花展品时，镜头自动 Zoom In 聚焦至该作品正前方 */
@@ -1226,7 +1360,24 @@ export class StudioSceneEngine {
     )
     cuttingMat.position.set(0.02, TABLE_Y + 0.003, 0.12)
     cuttingMat.receiveShadow = true
+    cuttingMat.userData.hotspot = 'paper'
     this.workbenchGroup.add(cuttingMat)
+
+    // 覆盖切割垫与纸张的大号透明拾取面，确保点击垫子任意位置都能稳定触发俯视桌面
+    const paperHotspot = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.36, 0.58),
+      new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        colorWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    )
+    paperHotspot.rotation.x = -Math.PI / 2
+    paperHotspot.position.set(-0.06, TABLE_Y + 0.018, 0.12)
+    paperHotspot.userData.hotspot = 'paper'
+    this.workbenchGroup.add(paperHotspot)
 
     const activeCutImg = new Image()
     activeCutImg.src = renderPaperCutMotifDataUrl('mandala', { paperBg: false })
@@ -1247,7 +1398,9 @@ export class StudioSceneEngine {
     )
     activeCut.rotation.x = -Math.PI / 2
     activeCut.position.set(0.0, TABLE_Y + 0.008, 0.12)
+    activeCut.userData.hotspot = 'paper'
     this.workbenchGroup.add(activeCut)
+    this.paperHiddenProps.push(activeCut)
 
     // 散落红宣纸、剪刀、刻刀与陶制笔筒
     const paperGrain = new THREE.CanvasTexture(getSpecialtyPaperFiberCanvas())
@@ -1265,7 +1418,9 @@ export class StudioSceneEngine {
       sheet.rotation.z = rot
       sheet.position.set(rx, TABLE_Y + (rot > 0 ? 0.002 : 0.003), rz)
       sheet.receiveShadow = true
+      sheet.userData.hotspot = 'paper'
       this.workbenchGroup.add(sheet)
+      this.paperHiddenProps.push(sheet)
     }
 
     const steelMat = new THREE.MeshStandardMaterial({
@@ -1288,6 +1443,7 @@ export class StudioSceneEngine {
     pin.position.x = 0.001
     scissors.add(pin)
     this.workbenchGroup.add(scissors)
+    this.paperHiddenProps.push(scissors)
 
     const toolWoodMat = new THREE.MeshStandardMaterial({ color: 0xb0804d, roughness: 0.65 })
     for (const [tx, tz, ry] of [
@@ -1305,6 +1461,7 @@ export class StudioSceneEngine {
       tip.position.x = 0.085
       knife.add(tip)
       this.workbenchGroup.add(knife)
+      this.paperHiddenProps.push(knife)
     }
 
     // 陶制工具筒
@@ -1336,6 +1493,7 @@ export class StudioSceneEngine {
       cupGroup.add(stick)
     }
     this.workbenchGroup.add(cupGroup)
+    this.paperHiddenProps.push(cupGroup)
 
     // 右侧实木摇臂台灯
     const deskLampGroup = new THREE.Group()
@@ -1940,21 +2098,33 @@ export class StudioSceneEngine {
     )
     if (hits.length === 0) return
 
-    let obj: THREE.Object3D | null = hits[0].object
+    let firstHotspot: StudioZone | null = null
+    let paperHotspotHit: StudioZone | null = null
     let foundLampId: string | null = null
     let foundExhibitionId: string | null = null
-    let foundHotspot: StudioZone | null = null
-    while (obj) {
-      if (!foundLampId && typeof obj.userData.lampId === 'string') {
-        foundLampId = obj.userData.lampId
+    for (const hit of hits) {
+      let obj: THREE.Object3D | null = hit.object
+      let visible = true
+      let lampId: string | null = null
+      let exhibitionId: string | null = null
+      let hotspot: StudioZone | null = null
+      while (obj) {
+        if (!obj.visible) visible = false
+        if (!lampId && typeof obj.userData.lampId === 'string') lampId = obj.userData.lampId
+        if (!exhibitionId && typeof obj.userData.exhibitionId === 'string') {
+          exhibitionId = obj.userData.exhibitionId
+        }
+        if (!hotspot && typeof obj.userData.hotspot === 'string') {
+          hotspot = obj.userData.hotspot as StudioZone
+        }
+        obj = obj.parent
       }
-      if (!foundExhibitionId && typeof obj.userData.exhibitionId === 'string') {
-        foundExhibitionId = obj.userData.exhibitionId
-      }
-      if (!foundHotspot && typeof obj.userData.hotspot === 'string') {
-        foundHotspot = obj.userData.hotspot as StudioZone
-      }
-      obj = obj.parent
+      if (!visible) continue
+      if (!foundLampId && lampId) foundLampId = lampId
+      if (!foundExhibitionId && exhibitionId) foundExhibitionId = exhibitionId
+      if (!paperHotspotHit && hotspot === 'paper') paperHotspotHit = hotspot
+      if (!firstHotspot && hotspot) firstHotspot = hotspot
+      if (foundLampId) break
     }
 
     if (foundLampId) {
@@ -1971,6 +2141,8 @@ export class StudioSceneEngine {
       this.callbacks.onExhibitionClick?.(foundExhibitionId)
       return
     }
+
+    const foundHotspot = paperHotspotHit ?? firstHotspot
 
     if (foundHotspot === 'door') {
       this.focusZone('door')
@@ -1995,6 +2167,7 @@ export class StudioSceneEngine {
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
     this.renderer.setSize(w, h)
+    if (this.paperFocusActive && !this.camLerp) this.emitPaperSurfaceRect()
   }
 
   private autoSyncAccum = 0
@@ -2032,12 +2205,36 @@ export class StudioSceneEngine {
     }
 
     // 相机平滑过渡
+    let paperLerpDone = false
     if (this.camLerp) {
-      this.camLerp.t = Math.min(1, this.camLerp.t + dt * 1.5)
-      const ease = 1 - Math.pow(1 - this.camLerp.t, 3)
-      this.camera.position.lerpVectors(this.camLerp.startPos, this.camLerp.endPos, ease)
-      this.controls.target.lerpVectors(this.camLerp.startTarget, this.camLerp.endTarget, ease)
-      if (this.camLerp.t >= 1) this.camLerp = null
+      const lerp = this.camLerp
+      lerp.t = Math.min(1, lerp.t + dt * 1.5)
+      const ease = 1 - Math.pow(1 - lerp.t, 3)
+      this.camera.position.lerpVectors(lerp.startPos, lerp.endPos, ease)
+      this.controls.target.lerpVectors(lerp.startTarget, lerp.endTarget, ease)
+      if (lerp.startUp && lerp.endUp) {
+        this.camera.up.lerpVectors(lerp.startUp, lerp.endUp, ease)
+        if (this.camera.up.lengthSq() < 1e-6) this.camera.up.copy(lerp.endUp)
+        else this.camera.up.normalize()
+        this.camera.lookAt(this.controls.target)
+      }
+      if (lerp.t >= 1) {
+        this.camLerp = null
+        if (lerp.paper) {
+          if (this.paperFocusActive) {
+            // 落点严格锁定为正上方垂直俯视并居中对准切割垫
+            this.controls.target.copy(PAPER_MAT_CENTER)
+            this.camera.position.set(PAPER_MAT_CENTER.x, lerp.endPos.y, PAPER_MAT_CENTER.z)
+            this.camera.up.set(0, 0, -1)
+            this.camera.lookAt(PAPER_MAT_CENTER)
+            this.syncControlsOrbitAxis()
+            paperLerpDone = true
+          } else {
+            this.camera.up.set(0, 1, 0)
+            this.syncControlsOrbitAxis()
+          }
+        }
+      }
     }
 
     // 工作台纸雕灯自然暖光微呼吸（随昼夜自适应强度平滑变化）
@@ -2063,10 +2260,23 @@ export class StudioSceneEngine {
       }
     }
 
-    this.controls.update()
-    this.camera.position.x = THREE.MathUtils.clamp(this.camera.position.x, LEFT_X + 0.35, RIGHT_X - 0.35)
-    this.camera.position.y = THREE.MathUtils.clamp(this.camera.position.y, 0.45, ROOM_H - 0.36)
-    this.camera.position.z = THREE.MathUtils.clamp(this.camera.position.z, BACK_Z + 0.35, FRONT_Z - 0.35)
+    if (!this.camLerp?.paper) {
+      this.controls.update()
+      this.camera.position.x = THREE.MathUtils.clamp(this.camera.position.x, LEFT_X + 0.35, RIGHT_X - 0.35)
+      this.camera.position.y = THREE.MathUtils.clamp(this.camera.position.y, 0.45, ROOM_H - 0.36)
+      this.camera.position.z = THREE.MathUtils.clamp(this.camera.position.z, BACK_Z + 0.35, FRONT_Z - 0.35)
+    }
+
+    if (this.paperFocusActive && !this.camLerp) {
+      // 强制锁定为正上方垂直俯视并居中对准切割垫，确保从任何位置切入都完全标正
+      this.controls.target.copy(PAPER_MAT_CENTER)
+      this.camera.position.x = PAPER_MAT_CENTER.x
+      this.camera.position.z = PAPER_MAT_CENTER.z
+      this.camera.up.set(0, 0, -1)
+      this.camera.lookAt(PAPER_MAT_CENTER)
+    }
+
+    if (paperLerpDone) this.emitPaperSurfaceRect()
 
     courtyard.render(this.renderer, this.camera, this.scene)
   }
