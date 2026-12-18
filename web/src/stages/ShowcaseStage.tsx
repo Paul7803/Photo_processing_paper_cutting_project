@@ -15,8 +15,9 @@ import { LampCreatorModal } from '../showcase/components/LampCreatorModal'
 import { ScreenshotModal } from '../showcase/components/ScreenshotModal'
 import { StudioHud } from '../showcase/components/StudioHud'
 import { WorkbenchDrawer } from '../showcase/components/WorkbenchDrawer'
+import { WorkbenchStage } from './WorkbenchStage'
 import { formatTimeMinutes } from '../showcase/engine/DayNightController'
-import { StudioSceneEngine, type StudioBootProgress } from '../showcase/engine/StudioSceneEngine'
+import { StudioSceneEngine, type PaperSurfaceRect, type StudioBootProgress } from '../showcase/engine/StudioSceneEngine'
 import {
   downloadTextFile,
   exportAnimatedBoardHtml,
@@ -51,6 +52,7 @@ export function ShowcaseStage({ active = true }: { active?: boolean }) {
   }, [bootReady])
   const [flashActive, setFlashActive] = useState(false)
   const [webglError, setWebglError] = useState<string | null>(null)
+  const [paperSurface, setPaperSurface] = useState<PaperSurfaceRect | null>(null)
 
   const activeZone = useShowcaseStore((s) => s.activeZone)
   const time = useShowcaseStore((s) => s.time)
@@ -60,6 +62,7 @@ export function ShowcaseStage({ active = true }: { active?: boolean }) {
   const animations = useShowcaseStore((s) => s.animations)
   const lampCreatorOpen = useShowcaseStore((s) => s.lampCreatorOpen)
   const outside = activeZone === 'door'
+  const paperMode = activeZone === 'paper'
   const screenshotDataUrl = useShowcaseStore((s) => s.screenshotDataUrl)
   const immersive = useShowcaseStore((s) => s.immersive)
   const toastMessage = useShowcaseStore((s) => s.toastMessage)
@@ -105,6 +108,9 @@ export function ShowcaseStage({ active = true }: { active?: boolean }) {
             onTimeAutoAdvance: (nextMinutes) => setTimeMinutes(nextMinutes),
             onProgress: (progress) => {
               if (!cancelled) setBootProgress(progress)
+            },
+            onPaperSurfaceChange: (rect) => {
+              if (!cancelled) setPaperSurface(rect)
             },
             onReady: () => {
               if (!cancelled) {
@@ -169,11 +175,12 @@ export function ShowcaseStage({ active = true }: { active?: boolean }) {
     )
   }, [active, outside, editor, screenshotDataUrl, bootReady])
 
-  // 切换阶段或打开工程时，也恢复长卷的观看方向。
+  // 切换阶段或打开工程时，也恢复长卷的观看方向与桌面剪纸俯视视角。
   useEffect(() => {
-    if (!bootReadyRef.current) return
-    if (activeZone === 'frieze') engineRef.current?.focusZone('frieze')
-  }, [activeZone])
+    if (!active || !bootReadyRef.current) return
+    if (activeZone !== 'paper') setPaperSurface(null)
+    if (activeZone === 'frieze' || activeZone === 'paper') engineRef.current?.focusZone(activeZone)
+  }, [activeZone, active, bootReady])
 
   // 同步 24 小时时间系统到 3D 场景
   useEffect(() => {
@@ -206,6 +213,7 @@ export function ShowcaseStage({ active = true }: { active?: boolean }) {
 
   const handleSelectZone = (zone: StudioZone) => {
     setEditor(null)
+    if (zone !== 'paper') setPaperSurface(null)
     setActiveZone(zone)
     engineRef.current?.focusZone(zone)
   }
@@ -306,34 +314,44 @@ export function ShowcaseStage({ active = true }: { active?: boolean }) {
       )}
 
       {/* 工作室毛玻璃 HUD 与三大功能区特写抽屉（采用纵向 Flex 布局，确保抽屉永不遮挡顶部 HUD） */}
-      <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between gap-3 p-4 sm:p-5">
-        <StudioHud
-          onSelectZone={handleSelectZone}
-          onCaptureScreenshot={handleCaptureScreenshot}
-          onExportSubsceneHtml={(target) => void handleExportSubsceneHtml(target)}
-        />
+      {!paperMode && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between gap-3 p-4 sm:p-5">
+          <StudioHud
+            onSelectZone={handleSelectZone}
+            onCaptureScreenshot={handleCaptureScreenshot}
+            onExportSubsceneHtml={(target) => void handleExportSubsceneHtml(target)}
+          />
 
-        {outside && <OutdoorHud editor={editor} setEditor={setEditor} />}
-        {!outside && activeZone === 'workbench' && (
-          <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-end">
-            <WorkbenchDrawer onCloseToOverview={() => handleSelectZone('overview')} />
-          </div>
-        )}
-        {!outside && activeZone === 'gallery' && (
-          <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-start">
-            <ExhibitionPanel
-              onCloseToOverview={() => handleSelectZone('overview')}
-              onFocusArtwork={(id) => engineRef.current?.focusExhibitionArtwork(id)}
-              onResetGalleryCamera={() => engineRef.current?.focusZone('gallery')}
-            />
-          </div>
-        )}
-        {!outside && activeZone === 'animate' && (
-          <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-end">
-            <AnimateBoardPanel onCloseToOverview={() => handleSelectZone('overview')} />
-          </div>
-        )}
-      </div>
+          {outside && <OutdoorHud editor={editor} setEditor={setEditor} />}
+          {!outside && activeZone === 'workbench' && (
+            <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-end">
+              <WorkbenchDrawer onCloseToOverview={() => handleSelectZone('overview')} />
+            </div>
+          )}
+          {!outside && activeZone === 'gallery' && (
+            <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-start">
+              <ExhibitionPanel
+                onCloseToOverview={() => handleSelectZone('overview')}
+                onFocusArtwork={(id) => engineRef.current?.focusExhibitionArtwork(id)}
+                onResetGalleryCamera={() => engineRef.current?.focusZone('gallery')}
+              />
+            </div>
+          )}
+          {!outside && activeZone === 'animate' && (
+            <div className="pointer-events-none flex min-h-0 flex-1 items-end justify-end">
+              <AnimateBoardPanel onCloseToOverview={() => handleSelectZone('overview')} />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 桌面剪纸：不使用独立卡片外框，2D 纸稿与工具直接贴合在 3D 桌面自带的切割垫上 */}
+      {!outside && paperMode && (
+        <WorkbenchStage
+          surfaceRect={paperSurface}
+          onExit={() => handleSelectZone('overview')}
+        />
+      )}
 
       {/* 纸雕灯制作工坊模态框 */}
       <LampCreatorModal />

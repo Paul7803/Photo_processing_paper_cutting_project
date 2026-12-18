@@ -8,7 +8,7 @@
  */
 
 /** 工作室可切换的视角/功能区 */
-export type StudioZone = 'overview' | 'workbench' | 'gallery' | 'animate' | 'frieze' | 'door'
+export type StudioZone = 'overview' | 'workbench' | 'paper' | 'gallery' | 'animate' | 'frieze' | 'door'
 
 /** 统一输入适配器支持的格式 */
 export type PatternInputFormat = 'binary' | 'raster' | 'svg' | 'gif' | 'project'

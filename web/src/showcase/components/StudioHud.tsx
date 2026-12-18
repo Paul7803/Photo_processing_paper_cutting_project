@@ -32,6 +32,7 @@ interface Props {
 
 const NAV_ITEMS: Array<{ id: StudioZone; label: string }> = [
   { id: 'overview', label: '全景' },
+  { id: 'paper', label: '桌面剪纸' },
   { id: 'workbench', label: '纸雕灯工作台' },
   { id: 'gallery', label: '窗花剪纸展览墙' },
   { id: 'animate', label: '剪纸动起来' },
@@ -305,7 +306,7 @@ export function StudioHud({ onSelectZone, onCaptureScreenshot, onExportSubsceneH
         <div className="pointer-events-none mt-auto flex justify-end">
           <div className="pointer-events-auto w-72 rounded-2xl border border-[#ffe0c0]/15 bg-[#140f0c]/85 p-3.5 shadow-[0_14px_36px_rgba(0,0,0,0.48)] backdrop-blur-lg">
             <p className="m-0 mb-2.5 text-[11.5px] leading-relaxed text-[#f0e0cc]/75">
-              滚轮缩放、拖拽环视中式剪纸工作室，点击工作台、展览墙、动态展板或木门进入特写。
+              滚轮缩放、拖拽环视中式剪纸工作室；点击桌面纸张区域即可俯视桌面直接剪纸，或点击纸雕灯、展览墙、动态展板与木门进入特写。
             </p>
             <div className="mb-3 grid grid-cols-3 gap-2">
               <div className="flex flex-col gap-0.5 rounded-xl border border-[#ffe0c0]/10 bg-[#fff5e8]/5 px-2.5 py-2">

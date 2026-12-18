@@ -53,6 +53,10 @@ interface Props {
   onOp: (label: string, params?: Record<string, unknown>) => void
   onCommit: () => void
   readOnly?: boolean
+  /** 使用半透明毛玻璃画布背景（展示页桌面嵌入选景），替代木桌 + 绿色切割垫 */
+  glassBackground?: boolean
+  /** 展示页 3D 桌面切割垫在容器中的屏幕像素矩形；提供时画布全透明并把 2D 纸稿直接贴合到该垫子上 */
+  surfaceRect?: { x: number; y: number; width: number; height: number } | null
 }
 
 const DEFAULT_FOLD: FoldState = defaultFoldState()
@@ -171,6 +175,8 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     onOp,
     onCommit,
     readOnly = false,
+    glassBackground = false,
+    surfaceRect = null,
   },
   ref,
 ) {
@@ -197,6 +203,8 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
   const foldRef = useRef(fold)
   const stampDraftRef = useRef(stampDraft)
   const paperOffsetRef = useRef({ ox: 0, oy: 0 })
+  const surfaceRectRef = useRef<{ x: number; y: number; width: number; height: number } | null>(surfaceRect)
+  surfaceRectRef.current = surfaceRect
   toolRef.current = tool
   toolParamsRef.current = toolParams
   foldRef.current = fold
@@ -365,62 +373,86 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     if (!ctx) return
 
     ctx.setTransform(1, 0, 0, 1, 0, 0)
-
-    // 1. 外围明亮暖胡桃木桌面（缩放或拖出切割垫边界时自然露出）
-    const cxScreen = canvas.width * 0.56
-    const cyScreen = canvas.height * 0.36
-    const outerR = Math.max(canvas.width, canvas.height) * 0.92
-    const woodGrad = ctx.createRadialGradient(cxScreen, cyScreen, 24, cxScreen, cyScreen, outerR)
-    woodGrad.addColorStop(0, '#9c6338')
-    woodGrad.addColorStop(0.55, '#7c4b27')
-    woodGrad.addColorStop(1, '#583318')
-    ctx.fillStyle = woodGrad
-    ctx.fillRect(0, 0, canvas.width, canvas.height)
-
-    // 木纹随画布平移缩放联动，呈现真实木桌俯视感
     const v = viewRef.current
-    const woodPattern = getWoodPattern(ctx)
-    if (woodPattern) {
-      ctx.save()
-      ctx.translate(v.ox, v.oy)
-      ctx.scale(v.scale, v.scale)
-      ctx.fillStyle = woodPattern
-      ctx.fillRect(
-        -v.ox / v.scale - 64,
-        -v.oy / v.scale - 64,
-        canvas.width / v.scale + 128,
-        canvas.height / v.scale + 128,
+    const tableSurface = surfaceRectRef.current !== null
+
+    if (tableSurface) {
+      // 展示页桌面直操作：画布完全透明，下面的 3D 桌面自带切割垫就是操作平面
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+    } else if (glassBackground) {
+      // 半透明毛玻璃底（由容器 backdrop-blur 提供磨砂层次），不绘制木纹与绿色刻度垫
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      const glassGrad = ctx.createRadialGradient(
+        canvas.width * 0.5,
+        canvas.height * 0.42,
+        12,
+        canvas.width * 0.5,
+        canvas.height * 0.5,
+        Math.max(canvas.width, canvas.height) * 0.72,
       )
-      ctx.restore()
+      glassGrad.addColorStop(0, 'rgba(255, 228, 188, 0.14)')
+      glassGrad.addColorStop(0.55, 'rgba(32, 22, 16, 0.02)')
+      glassGrad.addColorStop(1, 'rgba(10, 7, 5, 0.18)')
+      ctx.fillStyle = glassGrad
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+    } else {
+      // 1. 外围明亮暖胡桃木桌面（缩放或拖出切割垫边界时自然露出）
+      const cxScreen = canvas.width * 0.56
+      const cyScreen = canvas.height * 0.36
+      const outerR = Math.max(canvas.width, canvas.height) * 0.92
+      const woodGrad = ctx.createRadialGradient(cxScreen, cyScreen, 24, cxScreen, cyScreen, outerR)
+      woodGrad.addColorStop(0, '#9c6338')
+      woodGrad.addColorStop(0.55, '#7c4b27')
+      woodGrad.addColorStop(1, '#583318')
+      ctx.fillStyle = woodGrad
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+
+      // 木纹随画布平移缩放联动，呈现真实木桌俯视感
+      const woodPattern = getWoodPattern(ctx)
+      if (woodPattern) {
+        ctx.save()
+        ctx.translate(v.ox, v.oy)
+        ctx.scale(v.scale, v.scale)
+        ctx.fillStyle = woodPattern
+        ctx.fillRect(
+          -v.ox / v.scale - 64,
+          -v.oy / v.scale - 64,
+          canvas.width / v.scale + 128,
+          canvas.height / v.scale + 128,
+        )
+        ctx.restore()
+      }
     }
 
     const buf = bufferRef.current
     const worldW = buf?.width ?? CANVAS_SIZE
     const worldH = buf?.height ?? CANVAS_SIZE
 
-    // 2. 桌面中央有限边界的 2:1 绿色刻度切割垫（无论是否有图层，始终位于世界坐标系，随平移缩放与桌面同步运动）
-    const matCanvas = getCuttingMatCanvas()
-    const matH = worldH * MAT_HEIGHT_RATIO
-    const matW = matH * MAT_ASPECT
-    const matX = (worldW - matW) / 2
-    const matY = (worldH - matH) / 2
-
     ctx.save()
     ctx.translate(v.ox, v.oy)
     ctx.scale(v.scale, v.scale)
 
-    ctx.save()
-    ctx.shadowColor = 'rgba(26, 12, 4, 0.56)'
-    ctx.shadowBlur = 26
-    ctx.shadowOffsetX = 0
-    ctx.shadowOffsetY = 10
-    ctx.imageSmoothingEnabled = true
-    ctx.drawImage(matCanvas, matX, matY, matW, matH)
-    ctx.restore()
+    if (!glassBackground && !tableSurface) {
+      // 2. 桌面中央有限边界的 2:1 绿色刻度切割垫（无论是否有图层，始终位于世界坐标系，随平移缩放与桌面同步运动）
+      const matCanvas = getCuttingMatCanvas()
+      const matH = worldH * MAT_HEIGHT_RATIO
+      const matW = matH * MAT_ASPECT
+      const matX = (worldW - matW) / 2
+      const matY = (worldH - matH) / 2
+
+      ctx.save()
+      ctx.shadowColor = 'rgba(26, 12, 4, 0.56)'
+      ctx.shadowBlur = 26
+      ctx.shadowOffsetX = 0
+      ctx.shadowOffsetY = 10
+      ctx.imageSmoothingEnabled = true
+      ctx.drawImage(matCanvas, matX, matY, matW, matH)
+      ctx.restore()
+    }
 
     if (!buf) {
       ctx.restore()
-      ctx.fillStyle = '#f2faf5'
+      ctx.fillStyle = glassBackground || tableSurface ? '#f5e6d3' : '#f2faf5'
       ctx.font = '14px "Noto Serif SC", "PingFang SC", sans-serif'
       ctx.textAlign = 'center'
       ctx.fillText('尚无图层：请先在「① 输入」阶段生成或从零选择剪纸', canvas.width / 2, canvas.height / 2)
@@ -471,7 +503,26 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     ctx.translate(paperOx, paperOy)
     ctx.imageSmoothingEnabled = false
 
-    // 红纸剪纸直接贴合在绿色切割垫上（无白色底板，镂空处透出切割垫刻度），带柔和纸张投影
+    // 白色纸张底板：图形以外的纸面保持白色，并带柔和投影与纸面明暗，避免融入切割垫
+    ctx.save()
+    ctx.shadowColor = 'rgba(18, 12, 8, 0.34)'
+    ctx.shadowBlur = 14
+    ctx.shadowOffsetX = 0
+    ctx.shadowOffsetY = 5
+    ctx.fillStyle = '#f8f5ee'
+    ctx.fillRect(0, 0, buf.width, buf.height)
+    ctx.restore()
+    const sheetGrad = ctx.createLinearGradient(0, 0, buf.width, buf.height)
+    sheetGrad.addColorStop(0, 'rgba(255, 255, 255, 0.5)')
+    sheetGrad.addColorStop(0.55, 'rgba(255, 252, 246, 0.12)')
+    sheetGrad.addColorStop(1, 'rgba(206, 194, 176, 0.2)')
+    ctx.fillStyle = sheetGrad
+    ctx.fillRect(0, 0, buf.width, buf.height)
+    ctx.strokeStyle = 'rgba(110, 88, 64, 0.24)'
+    ctx.lineWidth = 1.2 / v.scale
+    ctx.strokeRect(0.5 / v.scale, 0.5 / v.scale, buf.width - 1 / v.scale, buf.height - 1 / v.scale)
+
+    // 彩色剪纸图形叠在白色纸张底板上，镂空处透出白色纸面
     ctx.save()
     ctx.beginPath()
     ctx.rect(0, 0, buf.width, buf.height)
@@ -506,7 +557,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
 
     // 轻盈的纸张裁切范围参考虚线框（随纸张整体同步移动）
     ctx.save()
-    ctx.strokeStyle = 'rgba(245, 250, 240, 0.3)'
+    ctx.strokeStyle = 'rgba(92, 74, 58, 0.34)'
     ctx.lineWidth = 1.15 / v.scale
     ctx.setLineDash([8 / v.scale, 6 / v.scale])
     ctx.strokeRect(0, 0, buf.width, buf.height)
@@ -614,7 +665,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       currentFold,
     )
     ctx.restore()
-  }, [color, getCuttingMatCanvas, getStampPreview, getWoodPattern])
+  }, [color, getCuttingMatCanvas, getStampPreview, getWoodPattern, glassBackground])
 
   // 切换工具、调整参数、折叠状态、印章草稿或纸张偏移变化时刷新画面
   useEffect(() => {
@@ -627,6 +678,22 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     const buf = bufferRef.current
     const w = buf?.width ?? CANVAS_SIZE
     const h = buf?.height ?? CANVAS_SIZE
+    const rect = surfaceRectRef.current
+    if (rect && rect.width > 0 && rect.height > 0) {
+      const matH = h * MAT_HEIGHT_RATIO
+      const matW = matH * MAT_ASPECT
+      const matX = (w - matW) / 2
+      const matY = (h - matH) / 2
+      const scale = Math.min(rect.width / matW, rect.height / matH)
+      const mappedW = matW * scale
+      const mappedH = matH * scale
+      viewRef.current = {
+        scale,
+        ox: rect.x + (rect.width - mappedW) / 2 - matX * scale,
+        oy: rect.y + (rect.height - mappedH) / 2 - matY * scale,
+      }
+      return true
+    }
     const scale = Math.min(canvas.width / w, canvas.height / h) * 0.78
     viewRef.current = {
       scale,
@@ -675,6 +742,14 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       cancelled = true
     }
   }, [active?.layerId, active?.maskDataUrl, draw, fitView])
+
+  // 展示页桌面切割垫投影矩形更新时，把 2D 虚拟垫子重新对齐到 3D 桌面垫子上
+  useEffect(() => {
+    if (!surfaceRect || !sizedRef.current) return
+    fitView()
+    fittedLayerRef.current = bufferRef.current?.layerId ?? '__empty__'
+    draw()
+  }, [surfaceRect, fitView, draw])
 
   // 画布尺寸跟随容器
   useEffect(() => {
@@ -1154,7 +1229,14 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
   )
 
   return (
-    <div ref={containerRef} className="relative h-full w-full overflow-hidden">
+    <div
+      ref={containerRef}
+      className={`relative h-full w-full overflow-hidden ${
+        glassBackground && !surfaceRect
+          ? 'rounded-[14px] bg-gradient-to-b from-[#fff2df]/[0.08] via-transparent to-[#0b0705]/25 backdrop-blur-2xl'
+          : ''
+      }`}
+    >
       <canvas
         ref={canvasRef}
         role="img"

@@ -16,7 +16,7 @@ import { normalizeProject } from './projectFile'
 
 export const PROJECT_SESSION_KEY = 'papercut.session.v1'
 
-export type SessionStep = 'input' | 'workbench' | 'showcase' | 'export'
+export type SessionStep = 'input' | 'showcase' | 'export'
 
 export interface ProjectSession {
   version: 1
@@ -28,7 +28,7 @@ export interface ProjectSession {
 
 const SOURCE_KINDS: SourceKind[] = ['photo', 'text', 'glyph', 'scratch']
 const SHAPE_IDS: PaperShapeId[] = ['circle', 'fan', 'square', 'diamond', 'octagon', 'plum', 'lantern', 'oval']
-const SESSION_STEPS: SessionStep[] = ['input', 'workbench', 'showcase', 'export']
+const SESSION_STEPS: SessionStep[] = ['input', 'showcase', 'export']
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -124,9 +124,12 @@ export function loadProjectSession(): ProjectSession | null {
     return null
   }
   const inputDraft = normalizeInputDraft(raw.inputDraft)
-  let step: SessionStep = SESSION_STEPS.includes(raw.step as SessionStep)
-    ? (raw.step as SessionStep)
-    : 'input'
+  let step: SessionStep =
+    raw.step === 'workbench'
+      ? 'showcase'
+      : SESSION_STEPS.includes(raw.step as SessionStep)
+        ? (raw.step as SessionStep)
+        : 'input'
   if (project.layers.length === 0 && step !== 'input') step = 'input'
   return {
     version: 1,
