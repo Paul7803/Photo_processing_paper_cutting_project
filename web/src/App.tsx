@@ -4,7 +4,6 @@ import { Stepper } from './components/Stepper'
 import { ExportStage } from './stages/ExportStage'
 import { InputStage } from './stages/InputStage'
 import { ShowcaseStage } from './stages/ShowcaseStage'
-import { TransformStage } from './stages/TransformStage'
 import { WorkbenchStage } from './stages/WorkbenchStage'
 import { useProject } from './store/useProject'
 import type { HealthResponse } from './types/project'
@@ -86,7 +85,6 @@ export default function App() {
 
       <main className="relative flex-1 overflow-hidden">
         {step === 'input' && <InputStage />}
-        {step === 'transform' && <TransformStage />}
         {step === 'workbench' && <WorkbenchStage />}
         {showcaseMounted && (
           <div className={step === 'showcase' ? 'h-full w-full' : 'hidden'}>

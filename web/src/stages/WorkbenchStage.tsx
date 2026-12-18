@@ -8,6 +8,8 @@ import { Panel } from '../components/Panel'
 import { Slider } from '../components/Slider'
 import { StubBadge } from '../components/StubBadge'
 import { TranslateJoystick } from '../components/TranslateJoystick'
+import { downloadDataUrl } from '../lib/image'
+import { maskFromDataUrl, maskToImageData } from '../lib/mask'
 import { useProject } from '../store/useProject'
 
 function ParamField({
@@ -50,7 +52,7 @@ function ParamField({
 }
 
 export function WorkbenchStage() {
-  const { project, update, commit, undo, redo, pushOp, setBusy, setError } = useProject()
+  const { project, busy, update, commit, undo, redo, pushOp, setBusy, setError } = useProject()
   const canvasRef = useRef<MaskCanvasHandle>(null)
 
   const [toolId, setToolId] = useState<string>('view.pan')
@@ -198,7 +200,7 @@ export function WorkbenchStage() {
     project.layers.find((l) => l.layerId === project.activeLayerId) ?? project.layers[0] ?? null
 
   const analyze = async () => {
-    if (!active) return
+    if (!active || busy) return
     setError(null)
     setBusy('正在做可制造性分析…')
     try {
@@ -215,7 +217,7 @@ export function WorkbenchStage() {
   }
 
   const bridge = async () => {
-    if (!active) return
+    if (!active || busy) return
     setError(null)
     setBusy('正在自动补桥…')
     try {
@@ -237,6 +239,37 @@ export function WorkbenchStage() {
     } finally {
       setBusy(null)
     }
+  }
+
+  const downloadCurrent = async () => {
+    if (!active || busy) return
+    setError(null)
+    setBusy('正在准备当前图层 PNG…')
+    try {
+      const buffer = await maskFromDataUrl(active.maskDataUrl)
+      const canvas = document.createElement('canvas')
+      canvas.width = buffer.width
+      canvas.height = buffer.height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('无法创建图片画布')
+      ctx.putImageData(maskToImageData(buffer, active.paperColor), 0, 0)
+      const name = (active.name || active.layerId).replace(/[\\/:*?"<>|]/g, '_')
+      downloadDataUrl(`剪纸初稿-${name}.png`, canvas.toDataURL('image/png'))
+    } catch (err) {
+      setError(String(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const selectLayer = (layerId: string) => {
+    if (layerId === active?.layerId) return
+    canvasRef.current?.cancelTranslate()
+    setStampDraft(null)
+    update((p) => {
+      p.activeLayerId = layerId
+      p.report = null
+    })
   }
 
   return (
@@ -332,6 +365,7 @@ export function WorkbenchStage() {
               update((p) => {
                 const layer = p.layers.find((l) => l.layerId === layerId)
                 if (layer) layer.maskDataUrl = maskDataUrl
+                p.report = null
               })
             }
             onOp={(label, params) =>
@@ -433,27 +467,76 @@ export function WorkbenchStage() {
             <div className="flex gap-2">
               <button
                 onClick={analyze}
-                className="flex-1 rounded bg-white/10 px-3 py-1.5 text-xs text-[#f2e9dc] hover:bg-white/15"
+                disabled={!active || !!busy}
+                className="flex-1 rounded bg-white/10 px-3 py-1.5 text-xs text-[#f2e9dc] hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 分析
               </button>
               <button
                 onClick={bridge}
-                className="flex-1 rounded bg-white/10 px-3 py-1.5 text-xs text-[#f2e9dc] hover:bg-white/15"
+                disabled={!active || !!busy}
+                className="flex-1 rounded bg-white/10 px-3 py-1.5 text-xs text-[#f2e9dc] hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 自动补桥
               </button>
             </div>
-            {project.report && (
-              <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-                <dt className="text-[#a3968a]">连通分量</dt>
-                <dd>{project.report.nComponents}</dd>
-                <dt className="text-[#a3968a]">孤岛</dt>
-                <dd>{project.report.islands.length}</dd>
-                <dt className="text-[#a3968a]">评分</dt>
-                <dd>{project.report.score.toFixed(0)}</dd>
-              </dl>
+            {project.report ? (
+              <>
+                <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+                  <dt className="text-[#a3968a]">纸连通分量</dt>
+                  <dd className={project.report.nComponents > 1 ? 'text-amber-300' : 'text-emerald-300'}>
+                    {project.report.nComponents}（目标 1）
+                  </dd>
+                  <dt className="text-[#a3968a]">孤岛</dt>
+                  <dd>{project.report.islands.length}</dd>
+                  <dt className="text-[#a3968a]">最小线宽</dt>
+                  <dd>{project.report.minWidthPx > 0 ? `${project.report.minWidthPx.toFixed(1)} px` : '尚未估计'}</dd>
+                  <dt className="text-[#a3968a]">可剪性评分</dt>
+                  <dd>{project.report.score > 0 ? project.report.score.toFixed(0) : '尚未评分'}</dd>
+                </dl>
+                {project.report.riskMapDataUrl && (
+                  <img src={project.report.riskMapDataUrl} alt="孤岛与细部风险图" className="w-full rounded bg-white/10" />
+                )}
+                {project.report.note && <p className="text-[11px] leading-relaxed text-[#7a6f66]">{project.report.note}</p>}
+              </>
+            ) : (
+              <p className="text-xs text-[#7a6f66]">尚未分析</p>
             )}
+          </div>
+        </Panel>
+
+        <Panel
+          title={`图层（${project.layers.length}）`}
+          right={
+            <button
+              onClick={downloadCurrent}
+              disabled={!active || !!busy}
+              title="保存当前选中图层，保留纸色和透明镂空，使用原始分辨率"
+              className="rounded bg-white/10 px-2 py-1 text-[11px] text-[#f2e9dc] hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              下载当前层 PNG
+            </button>
+          }
+        >
+          <div className="flex flex-col gap-2">
+            <p className="text-[11px] text-[#7a6f66]">点击切换活动图层；拆分后可在各层继续编辑。</p>
+            <div className="flex flex-col gap-1">
+              {project.layers.map((layer) => (
+                <button
+                  key={layer.layerId}
+                  onClick={() => selectLayer(layer.layerId)}
+                  className={`flex items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition ${
+                    layer.layerId === active?.layerId
+                      ? 'bg-[#c8102e]/25 text-[#ffd9d9]'
+                      : 'text-[#a3968a] hover:bg-white/5'
+                  }`}
+                >
+                  <span className="truncate">{layer.name || layer.layerId}</span>
+                  <span className="shrink-0 text-[11px] text-[#7a6f66]">z = {layer.zDepth}</span>
+                </button>
+              ))}
+              {project.layers.length === 0 && <p className="text-xs text-[#7a6f66]">尚无图层</p>}
+            </div>
           </div>
         </Panel>
 
