@@ -163,9 +163,6 @@ export class LayerSplitterService {
           }
         }
       } catch (error) {
-        if (error instanceof Error && error.message.startsWith('422')) {
-          throw new Error(error.message.match(/"detail":"([^"]+)"/)?.[1] ?? '请检查分层输入')
-        }
         console.warn('分层服务不可用，使用本地算法', error)
       }
     }
