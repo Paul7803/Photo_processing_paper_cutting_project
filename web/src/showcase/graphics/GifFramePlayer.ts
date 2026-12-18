@@ -115,6 +115,9 @@ export class GifFramePlayer {
     if (this.disposed) return false
 
     if (this.item.proceduralPreset) {
+      this.elapsedMs += deltaSeconds * 1000
+      if (this.elapsedMs < 50) return false
+      this.elapsedMs %= 50
       this.drawProceduralFrame(totalTime)
       return true
     }

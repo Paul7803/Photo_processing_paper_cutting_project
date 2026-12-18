@@ -17,7 +17,7 @@
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
 import { CourtyardWorld } from '../outdoor/CourtyardWorld'
-import type { PickTarget } from '../outdoor/layout'
+import type { Garden, PickTarget } from '../outdoor/layout'
 import { BACK_Z, DOOR, FACADE_Z, WALL_DEPTH, WINDOW } from './StudioCourtyard'
 import { contactMap, createShadeFabric, metalReflections, timberUVs } from './StudioSurfaces'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
@@ -53,6 +53,22 @@ import {
 } from '../types'
 import { evaluateStudioLighting, type LightingSnapshot } from './DayNightController'
 
+export interface StudioBootProgress {
+  percent: number
+  stage: string
+}
+
+export interface StudioBootInitialState {
+  garden?: Garden
+  lamps?: PaperCutLamp[]
+  exhibitions?: ExhibitionArtwork[]
+  animations?: AnimatedCutItem[]
+  selectedExhibitionId?: string | null
+  activeZone?: StudioZone
+  time?: { enabled: boolean; autoCycle: boolean; minutes: number; minutesPerSecond: number }
+  outdoor?: { active: boolean; blocked: boolean; placing: boolean }
+}
+
 export interface StudioEngineCallbacks {
   onZoneFocus?: (zone: StudioZone) => void
   onLampClick?: (lampId: string) => void
@@ -61,7 +77,17 @@ export interface StudioEngineCallbacks {
   onGardenMessage?: (message:string)=>void
   onDoorClick?: () => void
   onTimeAutoAdvance?: (nextMinutes: number) => void
+  onProgress?: (progress: StudioBootProgress) => void
   onReady?: () => void
+}
+
+/** 让出一次浏览器绘制帧，确保加载进度与动画在重任务间隙实时刷新。 */
+function yieldToPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => {
+      window.setTimeout(resolve, 0)
+    })
+  })
 }
 
 interface CameraPreset {
@@ -131,9 +157,9 @@ export class StudioSceneEngine {
   private readonly doorGroup = new THREE.Group()
 
   // 共享材质（供动态相框与模型复用）
-  private readonly darkWalnutMat: THREE.MeshStandardMaterial
-  private readonly ebonyMat: THREE.MeshStandardMaterial
-  private readonly brassMat: THREE.MeshStandardMaterial
+  private darkWalnutMat!: THREE.MeshStandardMaterial
+  private ebonyMat!: THREE.MeshStandardMaterial
+  private brassMat!: THREE.MeshStandardMaterial
 
   // 动态光影与环境引用
   private hemiLight!: THREE.HemisphereLight
@@ -145,7 +171,7 @@ export class StudioSceneEngine {
   private sconceLight!: THREE.SpotLight
   private sconceBulbMat!: THREE.MeshStandardMaterial
   private gallerySpotLights: THREE.SpotLight[] = []
-  readonly courtyard: CourtyardWorld
+  courtyard: CourtyardWorld | null = null
   private windowGlassMat!: THREE.MeshBasicMaterial
   private dustMat!: THREE.PointsMaterial
   private dustGeo!: THREE.BufferGeometry
@@ -179,7 +205,9 @@ export class StudioSceneEngine {
   private readonly pointerDown = new THREE.Vector2()
   private readonly clock = new THREE.Timer()
   private readonly tabletopAO = contactMap(TABLE_W, TABLE_D)
-  private readonly resizeObserver: ResizeObserver
+  private resizeObserver: ResizeObserver | null = null
+  private pointerBound = false
+  private booted = false
   private rafId = 0
   private paused = false
   private disposed = false
@@ -191,9 +219,8 @@ export class StudioSceneEngine {
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
-      preserveDrawingBuffer: true,
     })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight)
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = THREE.PCFShadowMap
@@ -203,11 +230,6 @@ export class StudioSceneEngine {
     container.appendChild(this.renderer.domElement)
 
     this.scene = new THREE.Scene()
-    this.courtyard = new CourtyardWorld(
-      this.renderer.domElement,
-      (pick) => callbacks.onGardenPick?.(pick),
-      (msg) => callbacks.onGardenMessage?.(msg),
-    )
     this.scene.fog = new THREE.FogExp2(0x261b14, 0.02)
 
     const w = container.clientWidth || window.innerWidth
@@ -228,67 +250,158 @@ export class StudioSceneEngine {
       this.camLerp = null
     })
 
-    // 初始化复用材质
-    const walnutTex = createWoodTextures(
-      { base: '#775546', dark: 'rgba(28, 14, 6, 0.34)', light: 'rgba(182, 130, 84, 0.18)' },
-      44,
-      true,
-    )
-    this.darkWalnutMat = new THREE.MeshStandardMaterial({
-      map: walnutTex.map,
-      bumpMap: walnutTex.bumpMap,
-      bumpScale: 0.003,
-      roughness: 0.54,
-      metalness: 0.04,
-    })
-    this.ebonyMat = new THREE.MeshStandardMaterial({
-      color: 0x201d1b,
-      roughness: 0.45,
-      metalness: 0.08,
-    })
-    this.brassMat = new THREE.MeshStandardMaterial({
-      color: 0xbb8849,
-      roughness: 0.3,
-      metalness: 0.82,
-      envMap: metalReflections(),
-      envMapIntensity: 1.4,
-    })
-
     this.scene.add(this.roomGroup)
-
-    // 搭设中式工作坊全套建筑与陈设
-    this.buildRoomShell()
-    this.buildLatticeWindow()
-    this.buildWoodenDoorAndSconce()
-    this.buildWorkbenchAndCraftProps()
-    this.buildLeftShelfAndAnimatedBoard()
-    this.buildRightExhibitionWall()
-    this.buildDust()
-    this.roomGroup.traverse(obj => {
-      if (obj instanceof THREE.Mesh) obj.receiveShadow = true
-    })
-    this.buildLightingRig()
-
     this.lastSnapshot = evaluateStudioLighting(this.currentMinutes, this.timeEnabled)
-    this.applyLightingSnapshot(this.lastSnapshot)
+  }
 
-    this.clock.connect(document)
-    this.bindPointerEvents()
-    this.resizeObserver = new ResizeObserver(() => this.handleResize())
-    this.resizeObserver.observe(container)
+  /**
+   * 异步分步初始化 3D 工作室场景：
+   * 每阶段之间让出浏览器绘制帧，避免主线程锁死导致加载动画无法渲染。
+   */
+  async boot(initial: StudioBootInitialState = {}): Promise<void> {
+    const runStage = async (
+      percent: number,
+      stage: string,
+      work: () => void | Promise<void>,
+    ): Promise<boolean> => {
+      if (this.disposed) return false
+      this.callbacks.onProgress?.({ percent, stage })
+      await yieldToPaint()
+      if (this.disposed) return false
+      await work()
+      return !this.disposed
+    }
 
-    // 首帧渲染完成即通知就绪
-    this.courtyard.render(this.renderer, this.camera, this.scene)
-    requestAnimationFrame(() => this.callbacks.onReady?.())
-    this.animate()
+    if (
+      !(await runStage(15, '准备基础材质与实木纹理…', () => {
+        const walnutTex = createWoodTextures(
+          { base: '#775546', dark: 'rgba(28, 14, 6, 0.34)', light: 'rgba(182, 130, 84, 0.18)' },
+          44,
+          true,
+        )
+        this.darkWalnutMat = new THREE.MeshStandardMaterial({
+          map: walnutTex.map,
+          bumpMap: walnutTex.bumpMap,
+          bumpScale: 0.003,
+          roughness: 0.54,
+          metalness: 0.04,
+        })
+        this.ebonyMat = new THREE.MeshStandardMaterial({
+          color: 0x201d1b,
+          roughness: 0.45,
+          metalness: 0.08,
+        })
+        this.brassMat = new THREE.MeshStandardMaterial({
+          color: 0xbb8849,
+          roughness: 0.3,
+          metalness: 0.82,
+          envMap: metalReflections(),
+          envMapIntensity: 1.4,
+        })
+      }))
+    ) {
+      return
+    }
+
+    if (
+      !(await runStage(35, '搭建中式工作坊建筑与后墙长卷…', () => {
+        this.buildRoomShell()
+        this.buildLatticeWindow()
+        this.buildWoodenDoorAndSconce()
+      }))
+    ) {
+      return
+    }
+
+    if (
+      !(await runStage(56, '布置纸雕工作台、展览墙与动态展板…', () => {
+        this.buildWorkbenchAndCraftProps()
+        this.buildLeftShelfAndAnimatedBoard()
+        this.buildRightExhibitionWall()
+        this.buildDust()
+        this.roomGroup.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) obj.receiveShadow = true
+        })
+        this.buildLightingRig()
+      }))
+    ) {
+      return
+    }
+
+    if (
+      !(await runStage(76, '构建窗外中式剪纸庭院…', () => {
+        this.courtyard = new CourtyardWorld(
+          this.renderer.domElement,
+          (pick) => this.callbacks.onGardenPick?.(pick),
+          (msg) => this.callbacks.onGardenMessage?.(msg),
+        )
+        if (initial.garden) this.courtyard.sync(initial.garden)
+        if (initial.outdoor) {
+          this.setOutdoor(initial.outdoor.active, initial.outdoor.blocked, initial.outdoor.placing)
+        }
+      }))
+    ) {
+      return
+    }
+
+    if (
+      !(await runStage(92, '同步展品并编译光影着色器…', async () => {
+        if (initial.time) {
+          this.timeEnabled = initial.time.enabled
+          this.timeAutoCycle = initial.time.autoCycle
+          this.currentMinutes = ((initial.time.minutes % 1440) + 1440) % 1440
+          this.minutesPerSecond = initial.time.minutesPerSecond
+        }
+        this.lastSnapshot = evaluateStudioLighting(this.currentMinutes, this.timeEnabled)
+        this.applyLightingSnapshot(this.lastSnapshot)
+
+        await Promise.all([
+          initial.lamps ? this.syncLamps(initial.lamps) : Promise.resolve(),
+          initial.exhibitions ? this.syncExhibitions(initial.exhibitions) : Promise.resolve(),
+        ])
+        if (this.disposed) return
+        if (initial.animations) this.syncAnimations(initial.animations)
+        if (initial.selectedExhibitionId !== undefined) {
+          this.setSelectedExhibition(initial.selectedExhibitionId)
+        }
+        if (initial.activeZone === 'frieze') this.focusZone('frieze')
+
+        this.clock.connect(document)
+        this.bindPointerEvents()
+        this.pointerBound = true
+        this.resizeObserver = new ResizeObserver(() => this.handleResize())
+        this.resizeObserver.observe(this.container)
+        this.handleResize()
+
+        // 在加载遮罩淡出前完成首帧着色器编译与渲染
+        this.courtyard?.render(this.renderer, this.camera, this.scene)
+      }))
+    ) {
+      return
+    }
+
+    this.booted = true
+    this.callbacks.onProgress?.({ percent: 100, stage: '工作坊布置完成' })
+    if (!this.paused && !this.rafId) {
+      this.clock.reset()
+      this.rafId = requestAnimationFrame(this.animate)
+    }
+    requestAnimationFrame(() => {
+      if (!this.disposed) this.callbacks.onReady?.()
+    })
   }
 
   /* ==========================================================================
    * 公开控制接口
    * ========================================================================== */
 
+  syncGarden(garden: Garden): void {
+    this.courtyard?.sync(garden)
+  }
+
   setOutdoor(active: boolean, blocked: boolean, placing: boolean): void {
     this.controls.enabled = !active
+    if (!this.courtyard) return
     if (this.courtyard.active && !active) this.focusZone('overview')
     this.courtyard.setMode(active, blocked, placing)
   }
@@ -343,7 +456,9 @@ export class StudioSceneEngine {
     this.currentMinutes = ((minutes % 1440) + 1440) % 1440
     this.minutesPerSecond = minutesPerSecond
     this.lastSnapshot = evaluateStudioLighting(this.currentMinutes, this.timeEnabled)
-    this.applyLightingSnapshot(this.lastSnapshot)
+    if (this.sunLight && this.courtyard) {
+      this.applyLightingSnapshot(this.lastSnapshot)
+    }
   }
 
   /** 同步工作台纸雕灯陈列（「做了几个就摆几个」，同时支持相框式多层纸雕灯与四面中式红纸雕灯笼） */
@@ -382,7 +497,10 @@ export class StudioSceneEngine {
 
     this.tabletopAO.restoreBase()
     const count = rendered.length
-    if (count === 0) return
+    if (count === 0) {
+      if (this.sunLight) this.sunLight.shadow.needsUpdate = true
+      return
+    }
 
     // 在工作台上优雅排布 1 ~ N 盏纸雕灯（避开右侧台灯与中央切割垫，错落有致）
     const slotPresets: Array<{ x: number; z: number; rotY: number }> = [
@@ -524,6 +642,7 @@ export class StudioSceneEngine {
         phase: idx * 1.9,
       })
     })
+    if (this.sunLight) this.sunLight.shadow.needsUpdate = true
   }
 
   /** 同步窗花剪纸展览墙（每件剪纸的框体严格随原图长宽比自适应调整，并支持点击单幅特写修改） */
@@ -552,6 +671,7 @@ export class StudioSceneEngine {
 
     this.layoutExhibitionBoard(-1.18, board1Items)
     this.layoutExhibitionBoard(0.92, board2Items)
+    if (this.sunLight) this.sunLight.shadow.needsUpdate = true
   }
 
   /** 同步「剪纸动起来」展板（自适应排版展示 GIF 动图，并在 3D 中实时逐帧更新） */
@@ -621,17 +741,27 @@ export class StudioSceneEngine {
     }
   }
 
-  /** 暂停/恢复主工作室渲染循环（打开纸雕灯制作弹窗时暂停背景 WebGL，大幅提升流畅度） */
+  /** 暂停/恢复主工作室渲染循环（切走步骤或打开纸雕灯弹窗时彻底停止 rAF，做到零占用休眠） */
   setPaused(paused: boolean): void {
+    if (this.paused === paused) return
     this.paused = paused
-    if (!paused) {
+    if (paused) {
+      if (this.rafId) {
+        cancelAnimationFrame(this.rafId)
+        this.rafId = 0
+      }
+    } else if (this.booted && !this.disposed) {
       this.clock.reset() // 清空暂停期间累积的 dt，避免动画跳帧
+      this.handleResize()
+      if (!this.rafId) {
+        this.rafId = requestAnimationFrame(this.animate)
+      }
     }
   }
 
   /** 截取当前工作室全画幅高清 PNG */
   captureScreenshot(): string {
-    this.courtyard.render(this.renderer, this.camera, this.scene)
+    this.courtyard?.render(this.renderer, this.camera, this.scene)
     return this.renderer.domElement.toDataURL('image/png')
   }
 
@@ -1721,7 +1851,9 @@ export class StudioSceneEngine {
     this.sunLight.position.set(-3.7, 3.3, -6.9)
     this.sunLight.target.position.set(0.85, 0.25, 0.55)
     this.sunLight.castShadow = true
-    this.sunLight.shadow.mapSize.set(2048, 2048)
+    this.sunLight.shadow.mapSize.set(1024, 1024)
+    this.sunLight.shadow.autoUpdate = false
+    this.sunLight.shadow.needsUpdate = true
     this.sunLight.shadow.camera.near = 1.0
     this.sunLight.shadow.camera.far = 19.0
     this.sunLight.shadow.camera.left = -6.4
@@ -1749,6 +1881,7 @@ export class StudioSceneEngine {
     this.sunLight.target.updateMatrixWorld()
     this.sunLight.color.copy(s.sunColor)
     this.sunLight.intensity = s.sunIntensity
+    this.sunLight.shadow.needsUpdate = true
 
     this.hemiLight.color.copy(s.hemiSky)
     this.hemiLight.groundColor.copy(s.hemiGround)
@@ -1759,7 +1892,7 @@ export class StudioSceneEngine {
     this.ceilingBounce.intensity = s.ceilingBounceIntensity
 
     this.brassMat.envMapIntensity = 0.84 + 0.24 * (1 - s.nightFactor)
-    this.courtyard.updateLight(s)
+    this.courtyard?.updateLight(s)
     this.windowGlassMat.color.copy(s.windowGlassTint)
     this.windowGlassMat.opacity = s.windowGlassOpacity * 0.65
     this.dustMat.opacity = s.dustOpacity
@@ -1786,12 +1919,12 @@ export class StudioSceneEngine {
    * ========================================================================== */
 
   private onPointerDown = (e: PointerEvent): void => {
-    if (this.courtyard.active) return
+    if (this.paused || this.courtyard?.active) return
     this.pointerDown.set(e.clientX, e.clientY)
   }
 
   private onPointerUp = (e: PointerEvent): void => {
-    if (this.courtyard.active) return
+    if (this.paused || this.courtyard?.active) return
     const dist = Math.hypot(e.clientX - this.pointerDown.x, e.clientY - this.pointerDown.y)
     if (dist > 6) return // 忽略拖拽旋转操作
 
@@ -1855,9 +1988,10 @@ export class StudioSceneEngine {
   }
 
   private handleResize(): void {
-    if (this.disposed) return
-    const w = this.container.clientWidth || window.innerWidth
-    const h = Math.max(this.container.clientHeight || window.innerHeight, 1)
+    if (this.disposed || this.paused) return
+    const w = this.container.clientWidth
+    const h = this.container.clientHeight
+    if (w <= 0 || h <= 0) return
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
     this.renderer.setSize(w, h)
@@ -1866,9 +2000,11 @@ export class StudioSceneEngine {
   private autoSyncAccum = 0
 
   private animate = (): void => {
-    if (this.disposed) return
+    if (this.disposed || this.paused) {
+      this.rafId = 0
+      return
+    }
     this.rafId = requestAnimationFrame(this.animate)
-    if (this.paused) return
 
     this.clock.update()
     const dt = Math.min(this.clock.getDelta(), 0.1)
@@ -1887,9 +2023,11 @@ export class StudioSceneEngine {
       }
     }
 
-    this.courtyard.update(dt, t, this.camera)
-    if (this.courtyard.active) {
-      this.courtyard.render(this.renderer, this.camera, this.scene)
+    const courtyard = this.courtyard
+    if (!courtyard) return
+    courtyard.update(dt, t, this.camera)
+    if (courtyard.active) {
+      courtyard.render(this.renderer, this.camera, this.scene)
       return
     }
 
@@ -1930,7 +2068,7 @@ export class StudioSceneEngine {
     this.camera.position.y = THREE.MathUtils.clamp(this.camera.position.y, 0.45, ROOM_H - 0.36)
     this.camera.position.z = THREE.MathUtils.clamp(this.camera.position.z, BACK_Z + 0.35, FRONT_Z - 0.35)
 
-    this.courtyard.render(this.renderer, this.camera, this.scene)
+    courtyard.render(this.renderer, this.camera, this.scene)
   }
 
   private clearObject3D(group: THREE.Object3D): void {
@@ -1955,23 +2093,31 @@ export class StudioSceneEngine {
 
   dispose(): void {
     this.disposed = true
-    cancelAnimationFrame(this.rafId)
-    this.resizeObserver.disconnect()
-    this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown)
-    this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp)
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId)
+      this.rafId = 0
+    }
+    this.resizeObserver?.disconnect()
+    this.resizeObserver = null
+    if (this.pointerBound) {
+      this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown)
+      this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp)
+      this.pointerBound = false
+    }
     for (const tile of this.animatedTiles) {
       tile.player.dispose()
       tile.texture.dispose()
     }
     this.animatedTiles = []
     this.clearObject3D(this.scene)
-    this.dustGeo.dispose()
-    this.dustMat.map?.dispose()
-    this.dustMat.dispose()
-    this.courtyard.dispose()
-    this.sunLight.shadow.dispose()
+    this.dustGeo?.dispose()
+    this.dustMat?.map?.dispose()
+    this.dustMat?.dispose()
+    this.courtyard?.dispose()
+    this.courtyard = null
+    this.sunLight?.shadow.dispose()
     this.clock.dispose()
-    this.brassMat.envMap?.dispose()
+    this.brassMat?.envMap?.dispose()
     this.controls.dispose()
     this.renderer.dispose()
     this.renderer.domElement.remove()

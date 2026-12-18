@@ -16,7 +16,7 @@ import { ScreenshotModal } from '../showcase/components/ScreenshotModal'
 import { StudioHud } from '../showcase/components/StudioHud'
 import { WorkbenchDrawer } from '../showcase/components/WorkbenchDrawer'
 import { formatTimeMinutes } from '../showcase/engine/DayNightController'
-import { StudioSceneEngine } from '../showcase/engine/StudioSceneEngine'
+import { StudioSceneEngine, type StudioBootProgress } from '../showcase/engine/StudioSceneEngine'
 import {
   downloadTextFile,
   exportAnimatedBoardHtml,
@@ -26,14 +26,29 @@ import {
 import { useShowcaseStore } from '../showcase/store/useShowcaseStore'
 import type { StudioZone } from '../showcase/types'
 
-export function ShowcaseStage() {
+export function ShowcaseStage({ active = true }: { active?: boolean }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<StudioSceneEngine | null>(null)
+  const activeRef = useRef(active)
+  activeRef.current = active
 
   const [editor, setEditor] = useState<GardenEditor>(null)
   const placement = useRef<Extract<GardenEditor, { kind: 'place' }> | null>(null)
   const garden = useShowcaseStore((s) => s.outdoor)
   const [bootReady, setBootReady] = useState(false)
+  const [overlayVisible, setOverlayVisible] = useState(true)
+  const [bootProgress, setBootProgress] = useState<StudioBootProgress>({
+    percent: 5,
+    stage: '正在初始化 3D 渲染画布…',
+  })
+  const bootReadyRef = useRef(false)
+  bootReadyRef.current = bootReady
+
+  useEffect(() => {
+    if (!bootReady) return
+    const timer = window.setTimeout(() => setOverlayVisible(false), 320)
+    return () => window.clearTimeout(timer)
+  }, [bootReady])
   const [flashActive, setFlashActive] = useState(false)
   const [webglError, setWebglError] = useState<string | null>(null)
 
@@ -56,55 +71,92 @@ export function ShowcaseStage() {
   const setTimeMinutes = useShowcaseStore((s) => s.setTimeMinutes)
   const showToast = useShowcaseStore((s) => s.showToast)
 
-  // 初始化 3D 工作室引擎
+  // 异步分步初始化 3D 工作室引擎：先让浏览器绘制加载动画，再分阶段构建场景与着色器
   useEffect(() => {
     const container = containerRef.current
     if (!container) return
 
-    let engine: StudioSceneEngine
-    try {
-      engine = new StudioSceneEngine(container, {
-        onZoneFocus: (zone) => setActiveZone(zone),
-        onLampClick: (lampId) => openLampCreator(lampId),
-        onExhibitionClick: (exId) => selectExhibition(exId),
-        onGardenMessage: showToast,
-        onGardenPick: (pick) => {
-          if (pick.kind === 'door') {
-            handleSelectZone('overview')
-          } else if (pick.kind === 'ground') {
-            const draft = placement.current?.draft
-            if (!draft) return
-            const state = useShowcaseStore.getState()
-            const actors = state.outdoor.actors.filter((a) => a.id !== draft.id)
-            state.setOutdoor({ ...state.outdoor, actors: [...actors, { ...draft, ...pick.at }] })
-            setEditor(null)
-          } else setEditor(pick)
-        },
-        onTimeAutoAdvance: (nextMinutes) => setTimeMinutes(nextMinutes),
-        onReady: () => setBootReady(true),
-      })
-    } catch (error) {
-      console.error(error)
-      setWebglError('当前浏览器环境无法初始化 WebGL 3D 工作室场景')
-      return
-    }
+    let cancelled = false
+    let timerId = 0
 
-    engineRef.current = engine
-    engine.setOutdoor(outside, false, false)
+    const rafId = requestAnimationFrame(() => {
+      timerId = window.setTimeout(() => {
+        if (cancelled) return
+
+        let engine: StudioSceneEngine
+        try {
+          engine = new StudioSceneEngine(container, {
+            onZoneFocus: (zone) => setActiveZone(zone),
+            onLampClick: (lampId) => openLampCreator(lampId),
+            onExhibitionClick: (exId) => selectExhibition(exId),
+            onGardenMessage: showToast,
+            onGardenPick: (pick) => {
+              if (pick.kind === 'door') {
+                handleSelectZone('overview')
+              } else if (pick.kind === 'ground') {
+                const draft = placement.current?.draft
+                if (!draft) return
+                const state = useShowcaseStore.getState()
+                const actors = state.outdoor.actors.filter((a) => a.id !== draft.id)
+                state.setOutdoor({ ...state.outdoor, actors: [...actors, { ...draft, ...pick.at }] })
+                setEditor(null)
+              } else setEditor(pick)
+            },
+            onTimeAutoAdvance: (nextMinutes) => setTimeMinutes(nextMinutes),
+            onProgress: (progress) => {
+              if (!cancelled) setBootProgress(progress)
+            },
+            onReady: () => {
+              if (!cancelled) {
+                bootReadyRef.current = true
+                setBootReady(true)
+              }
+            },
+          })
+        } catch (error) {
+          console.error(error)
+          if (!cancelled) setWebglError('当前浏览器环境无法初始化 WebGL 3D 工作室场景')
+          return
+        }
+
+        engineRef.current = engine
+        const state = useShowcaseStore.getState()
+        engine.setPaused(!activeRef.current || state.lampCreatorOpen)
+        void engine.boot({
+          garden: state.outdoor,
+          lamps: state.lamps,
+          exhibitions: state.exhibitions,
+          animations: state.animations,
+          selectedExhibitionId: state.selectedExhibitionId,
+          activeZone: state.activeZone,
+          time: state.time,
+          outdoor: {
+            active: state.activeZone === 'door',
+            blocked: !activeRef.current,
+            placing: false,
+          },
+        })
+      }, 0)
+    })
+
     return () => {
-      engine.dispose()
+      cancelled = true
+      cancelAnimationFrame(rafId)
+      window.clearTimeout(timerId)
+      engineRef.current?.dispose()
       engineRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // 打开纸雕灯独立 3D 工坊弹窗时暂停背景工作室渲染，避免双 WebGL 抢占主线程
+  // 切离第 4 步或打开纸雕灯独立 3D 工坊弹窗时暂停主工作室渲染循环（后台 0 占用）
   useEffect(() => {
-    engineRef.current?.setPaused(lampCreatorOpen)
-  }, [lampCreatorOpen])
+    engineRef.current?.setPaused(!active || lampCreatorOpen)
+  }, [active, lampCreatorOpen, bootReady])
 
   useEffect(() => {
-    engineRef.current?.courtyard.sync(garden)
+    if (!bootReadyRef.current) return
+    engineRef.current?.syncGarden(garden)
     setEditor(null)
   }, [garden])
 
@@ -112,37 +164,43 @@ export function ShowcaseStage() {
     placement.current = editor?.kind === 'place' ? editor : null
     engineRef.current?.setOutdoor(
       outside,
-      !!screenshotDataUrl || (!!editor && !placement.current),
+      !active || !!screenshotDataUrl || (!!editor && !placement.current),
       !!placement.current,
     )
-  }, [outside, editor, screenshotDataUrl])
+  }, [active, outside, editor, screenshotDataUrl, bootReady])
 
   // 切换阶段或打开工程时，也恢复长卷的观看方向。
   useEffect(() => {
+    if (!bootReadyRef.current) return
     if (activeZone === 'frieze') engineRef.current?.focusZone('frieze')
   }, [activeZone])
 
   // 同步 24 小时时间系统到 3D 场景
   useEffect(() => {
+    if (!bootReadyRef.current) return
     engineRef.current?.setTimeState(time.enabled, time.autoCycle, time.minutes, time.minutesPerSecond)
   }, [time.enabled, time.autoCycle, time.minutes, time.minutesPerSecond])
 
   // 同步工作台纸雕灯陈列
   useEffect(() => {
+    if (!bootReadyRef.current) return
     void engineRef.current?.syncLamps(lamps)
   }, [lamps])
 
   // 同步展览墙静态窗花与选中高亮
   useEffect(() => {
+    if (!bootReadyRef.current) return
     void engineRef.current?.syncExhibitions(exhibitions)
   }, [exhibitions])
 
   useEffect(() => {
+    if (!bootReadyRef.current) return
     engineRef.current?.setSelectedExhibition(selectedExhibitionId)
   }, [selectedExhibitionId])
 
   // 同步「剪纸动起来」GIF 展板
   useEffect(() => {
+    if (!bootReadyRef.current) return
     engineRef.current?.syncAnimations(animations)
   }, [animations])
 
@@ -216,11 +274,34 @@ export function ShowcaseStage() {
         }`}
       />
 
-      {/* 首次加载暖光过场 */}
-      {!bootReady && (
-        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-[#1a120d] text-xs tracking-widest text-[#efd9bc]">
-          <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#ffd4a0]/25 border-t-[#e4463f]" />
-          <span>正在布置中式剪纸工作室光影场景…</span>
+      {/* 首次加载暖光过场与分阶段进度条（淡出后彻底卸载，避免残留上层动画图层） */}
+      {overlayVisible && (
+        <div
+          aria-hidden={bootReady}
+          className={`absolute inset-0 z-30 flex flex-col items-center justify-center gap-4 bg-[#1a120d] px-6 transition-opacity duration-300 ${
+            bootReady ? 'pointer-events-none opacity-0' : 'opacity-100'
+          }`}
+        >
+          <div className="relative flex h-12 w-12 items-center justify-center">
+            <div className="absolute inset-0 animate-spin rounded-full border-2 border-[#ffd4a0]/20 border-t-[#e4463f]" />
+            <div className="h-6 w-6 animate-pulse rounded-full bg-[#e4463f]/25" />
+          </div>
+          <div className="flex flex-col items-center gap-1.5 text-center">
+            <span className="font-serif-cn text-sm tracking-[0.2em] text-[#fdebd3]">中式剪纸工作室</span>
+            <span className="text-xs tracking-wider text-[#d9bfa1]">{bootProgress.stage}</span>
+          </div>
+          <div className="flex w-60 max-w-full flex-col gap-1.5">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[#c8102e] to-[#f0a85b] transition-[width] duration-200 ease-out"
+                style={{ width: `${Math.min(100, Math.max(5, bootProgress.percent))}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between font-mono text-[10px] tabular-nums text-[#9c8876]">
+              <span>首次载入后再次切换将即时响应</span>
+              <span>{bootProgress.percent}%</span>
+            </div>
+          </div>
         </div>
       )}
 

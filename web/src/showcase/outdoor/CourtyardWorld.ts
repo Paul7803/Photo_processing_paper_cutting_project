@@ -57,7 +57,7 @@ export class CourtyardWorld {
     this.sun.target.position.set(center.x, 0, center.z)
     this.lanternFill.position.set(center.x, 3, center.z + 4)
     this.sun.castShadow = true
-    this.sun.shadow.mapSize.set(2048, 2048)
+    this.sun.shadow.mapSize.set(1024, 1024)
     Object.assign(this.sun.shadow.camera, {
       left: -18,
       right: 18,
@@ -96,6 +96,7 @@ export class CourtyardWorld {
       .multiplyScalar(36)
       .add(this.sun.target.position)
     this.sun.intensity = Math.min(4.2, s.sunIntensity) * 0.88 + this.night * 0.54
+    this.sun.shadow.needsUpdate = true
     this.skyLight.color.set('#fff6e2').lerp(new T.Color('#779dda'), this.night)
     this.skyLight.groundColor.set('#eac8aa').lerp(new T.Color('#484577'), this.night)
     this.skyLight.intensity = 1.7 - 0.5 * this.night
@@ -109,10 +110,10 @@ export class CourtyardWorld {
       this.control.update(dt)
     }
     this.actors.update(dt, t, this.active ? this.control.camera : indoor)
-    // At window scale the courtyard shadow map only needs a few updates per second.
+    // At window scale the courtyard shadow map only needs occasional updates.
     this.shadowAge += dt
     this.sun.shadow.autoUpdate = this.active
-    if (this.shadowAge > 0.13) {
+    if (!this.active && this.shadowAge > 0.5) {
       this.sun.shadow.needsUpdate = true
       this.shadowAge = 0
     }

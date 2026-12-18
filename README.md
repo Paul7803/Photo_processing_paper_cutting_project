@@ -21,7 +21,16 @@ npm run dev
 # 打开 http://127.0.0.1:5173
 ```
 
-或直接运行 `bash scripts/dev.sh`（同时拉起前后端）。
+### 一键单终端启动（推荐，跨 Windows / macOS / Linux）
+
+```bash
+# 项目根目录执行（自动同时拉起后端 8000 + 前端 5173，按 Ctrl+C 一并关闭）
+node scripts/dev.mjs
+# 如需就绪后自动打开浏览器：
+node scripts/dev.mjs --open
+```
+
+Windows 下也可以直接双击根目录的 `start.bat`，或在 PowerShell 中运行 `.\scripts\dev.ps1`，或在 `web/` 目录运行 `pnpm run dev:all` / `npm run dev:all`。Linux/macOS 亦保留 `bash scripts/dev.sh`。
 
 ## 验证
 

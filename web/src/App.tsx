@@ -16,6 +16,11 @@ export default function App() {
   const setError = useProject((s) => s.setError)
   const reset = useProject((s) => s.reset)
   const [health, setHealth] = useState<HealthResponse | null>(null)
+  const [showcaseMounted, setShowcaseMounted] = useState(step === 'showcase')
+
+  if (step === 'showcase' && !showcaseMounted) {
+    setShowcaseMounted(true)
+  }
 
   useEffect(() => {
     api
@@ -79,11 +84,15 @@ export default function App() {
         </div>
       )}
 
-      <main className="flex-1 overflow-hidden">
+      <main className="relative flex-1 overflow-hidden">
         {step === 'input' && <InputStage />}
         {step === 'transform' && <TransformStage />}
         {step === 'workbench' && <WorkbenchStage />}
-        {step === 'showcase' && <ShowcaseStage />}
+        {showcaseMounted && (
+          <div className={step === 'showcase' ? 'h-full w-full' : 'hidden'}>
+            <ShowcaseStage active={step === 'showcase'} />
+          </div>
+        )}
         {step === 'export' && <ExportStage />}
       </main>
 
