@@ -108,7 +108,17 @@ export class CourtyardWorld {
       this.control.camera.aspect = indoor.aspect
       this.control.update(dt)
     }
-    this.actors.update(dt, t, this.active ? this.control.camera : indoor)
+    this.actors.update(
+      dt,
+      t,
+      this.active ? this.control.camera : indoor,
+      this.active ? this.control.player.body.position : undefined,
+    )
+    if (this.hover) {
+      this.control.camera.updateMatrixWorld()
+      this.pick(this.hover, false)
+      this.hover = undefined
+    }
     // At window scale the courtyard shadow map only needs a few updates per second.
     this.shadowAge += dt
     this.sun.shadow.autoUpdate = this.active
@@ -174,7 +184,9 @@ export class CourtyardWorld {
     if (behind) return screen
     return bounds.intersectsBox(screen) ? bounds.intersect(screen) : null
   }
+  private hover?: PointerEvent
   private reset = () => {
+    this.hover = undefined
     this.control.keys.clear()
     this.marker.visible = false
     this.drag = undefined
@@ -206,7 +218,7 @@ export class CourtyardWorld {
       }
       return
     }
-    this.canvas.style.cursor = hit ? 'pointer' : 'grab'
+    this.canvas.style.cursor = hit ? 'pointer' : 'default'
     if (!hit) return
     const target = hit.object.userData.pick as PickTarget
     if (click) {
@@ -220,6 +232,12 @@ export class CourtyardWorld {
       this.outline.scale.copy(hit.object.scale)
       if (target.kind === 'panel') this.outline.scale.set(2.39, 2.75, 1)
     }
+  }
+  private look(dx: number, dy: number) {
+    this.outline.visible = false
+    this.marker.visible = false
+    this.control.yaw -= dx * 0.005
+    this.control.pitch = T.MathUtils.clamp(this.control.pitch + dy * 0.004, -0.11, 1.03)
   }
   private bind() {
     const options = { signal: this.events.signal }
@@ -248,6 +266,7 @@ export class CourtyardWorld {
       'pointerdown',
       (e) => {
         if (!canMove() || e.button !== 0) return
+        this.hover = undefined
         this.canvas.setPointerCapture(e.pointerId)
         this.drag = { x: e.clientX, y: e.clientY, distance: 0 }
       },
@@ -259,7 +278,10 @@ export class CourtyardWorld {
         if (!canMove()) return
         const last = this.drag
         if (!last) {
-          this.pick(e, false)
+          if (e.pointerType === 'mouse' && !this.placing && !e.altKey) {
+            this.look(e.movementX, e.movementY)
+          }
+          this.hover = e
           return
         }
         const dx = e.clientX - last.x,
@@ -267,10 +289,7 @@ export class CourtyardWorld {
         last.distance += Math.hypot(dx, dy)
         last.x = e.clientX
         last.y = e.clientY
-        this.outline.visible = false
-        this.marker.visible = false
-        this.control.yaw -= dx * 0.005
-        this.control.pitch = T.MathUtils.clamp(this.control.pitch + dy * 0.004, -0.11, 1.03)
+        if (!e.altKey && last.distance >= 6) this.look(dx, dy)
       },
       options,
     )
