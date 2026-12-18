@@ -10,6 +10,7 @@ import {
   type PngBackground,
 } from '../export/PapercutExporter'
 import { downloadDataUrl, downloadText } from '../lib/image'
+import { serializeProject } from '../lib/projectFile'
 import { useProject } from '../store/useProject'
 import { DEFAULT_PAPER_COLOR } from '../types/project'
 
@@ -144,7 +145,7 @@ export function ExportStage() {
 
   const exportProject = () => {
     const filename = `${baseName}.papercut.json`
-    downloadText(filename, JSON.stringify(project, null, 2), 'application/json')
+    downloadText(filename, serializeProject(project), 'application/json')
     pushOp({ tool: 'export.project', label: '导出工程 JSON', params: { filename }, stubbed: false })
   }
 

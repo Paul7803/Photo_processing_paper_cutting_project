@@ -4,10 +4,42 @@
  * 掩码约定：PNG data URL，255 = 纸，0 = 镂空。
  */
 
+import type { PaperShapeId } from '../canvas/paperShapes'
+
 export const CANVAS_SIZE = 1024
 export const DEFAULT_PAPER_COLOR = '#c8102e'
 
 export type SourceKind = 'photo' | 'text' | 'glyph' | 'scratch'
+
+export interface InputDraft {
+  kind: SourceKind
+  imageUrl: string
+  imageName: string
+  prompt: string
+  glyph: string
+  scratchShape: PaperShapeId
+  scratchScale: number
+  scratchPaperColor: string
+  scratchFanAngle: number
+  scratchFanInnerRatio: number
+  params: TransformParams
+}
+
+export function createInputDraft(): InputDraft {
+  return {
+    kind: 'photo',
+    imageUrl: '',
+    imageName: '',
+    prompt: '',
+    glyph: '福',
+    scratchShape: 'circle',
+    scratchScale: 0.84,
+    scratchPaperColor: DEFAULT_PAPER_COLOR,
+    scratchFanAngle: 126,
+    scratchFanInnerRatio: 0.34,
+    params: defaultTransformParams(),
+  }
+}
 
 export interface Layer {
   layerId: string
