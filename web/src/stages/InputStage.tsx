@@ -16,6 +16,7 @@ import { maskToDataUrl, maskToImageData } from '../lib/mask'
 import { useProject } from '../store/useProject'
 import {
   CANVAS_SIZE,
+  defaultFoldState,
   defaultTransformParams,
   type SourceKind,
   type TransformParams,
@@ -157,7 +158,7 @@ export function InputStage() {
     commit()
     update((p) => {
       p.report = null
-      p.fold = { enabled: false, n: 8, angleDeg: 0 }
+      p.fold = defaultFoldState()
       p.meta.source = { kind: 'scratch', value: scratchShape }
     })
     setLayers([
@@ -207,7 +208,7 @@ export function InputStage() {
       const sourceValue = kind === 'photo' ? imageUrl : kind === 'text' ? prompt : glyph
       update((p) => {
         p.report = null
-        p.fold = { enabled: false, n: 8, angleDeg: 0 }
+        p.fold = defaultFoldState()
         p.meta.source = { kind, value: sourceValue }
       })
       setLayers(res.layers)

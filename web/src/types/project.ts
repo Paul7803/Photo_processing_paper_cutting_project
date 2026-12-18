@@ -135,11 +135,25 @@ export interface OpEntry {
   stubbed: boolean
 }
 
+export interface FoldLine {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+}
+
+export type FoldOp =
+  | { kind: 'radial'; n: number; angleDeg: number }
+  | { kind: 'line'; line: FoldLine; side: 1 | -1 }
+
 export interface FoldState {
   enabled: boolean
-  n: number
-  /** 当前可用主扇区相对正上方的顺时针旋转偏移角度（度）。 */
-  angleDeg: number
+  /** 按应用顺序叠加的折叠列表：每条折痕都会收窄可编辑区域并生成对应的镜像副本。 */
+  folds: FoldOp[]
+}
+
+export function defaultFoldState(): FoldState {
+  return { enabled: false, folds: [] }
 }
 
 export interface Project {
@@ -169,7 +183,7 @@ export function createEmptyProject(): Project {
       source: { kind: 'photo', value: '' },
     },
     canvas: { width: CANVAS_SIZE, height: CANVAS_SIZE, pxPerMm: 4 },
-    fold: { enabled: false, n: 8, angleDeg: 0 },
+    fold: defaultFoldState(),
     layers: [],
     activeLayerId: null,
     report: null,

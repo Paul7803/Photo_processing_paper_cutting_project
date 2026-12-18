@@ -5,7 +5,10 @@
 import {
   createEmptyProject,
   DEFAULT_PAPER_COLOR,
+  defaultFoldState,
   type AnimationSpec,
+  type FoldLine,
+  type FoldOp,
   type FoldState,
   type Layer,
   type OpEntry,
@@ -51,14 +54,51 @@ function normalizeLayer(raw: unknown, index: number, seen: Set<string>): Layer |
   }
 }
 
-function normalizeFold(raw: unknown): FoldState {
-  if (!isRecord(raw)) return { enabled: false, n: 8, angleDeg: 0 }
-  const n = Math.min(16, Math.max(2, Math.round(finiteNumber(raw.n, 8))))
-  return {
-    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : false,
-    n,
-    angleDeg: finiteNumber(raw.angleDeg, 0),
+function parseFoldLine(raw: unknown): FoldLine | null {
+  if (!isRecord(raw)) return null
+  const candidate: FoldLine = {
+    x1: finiteNumber(raw.x1, 0),
+    y1: finiteNumber(raw.y1, 0),
+    x2: finiteNumber(raw.x2, 0),
+    y2: finiteNumber(raw.y2, 0),
   }
+  return Math.hypot(candidate.x2 - candidate.x1, candidate.y2 - candidate.y1) >= 1
+    ? candidate
+    : null
+}
+
+function parseFoldOp(raw: unknown): FoldOp | null {
+  if (!isRecord(raw)) return null
+  const isLine = raw.kind === 'line' || raw.mode === 'line' || isRecord(raw.line)
+  if (isLine) {
+    const line = parseFoldLine(raw.line)
+    if (!line) return null
+    return { kind: 'line', line, side: raw.side === -1 ? -1 : 1 }
+  }
+  if (raw.kind === 'radial' || raw.kind === undefined) {
+    const n = Math.min(16, Math.max(2, Math.round(finiteNumber(raw.n, 8))))
+    return { kind: 'radial', n, angleDeg: finiteNumber(raw.angleDeg, 0) }
+  }
+  return null
+}
+
+function normalizeFold(raw: unknown): FoldState {
+  const fallback = defaultFoldState()
+  if (!isRecord(raw)) return fallback
+  const rawEnabled = typeof raw.enabled === 'boolean' ? raw.enabled : null
+  if (rawEnabled === false) return fallback
+  const ops: FoldOp[] = []
+  if (Array.isArray(raw.folds)) {
+    for (const item of raw.folds.slice(0, 16)) {
+      const op = parseFoldOp(item)
+      if (op) ops.push(op)
+    }
+  } else {
+    // 向后兼容旧版单次折叠 JSON（{enabled, n, angleDeg} 或 {enabled, mode:'line', line, side}）
+    const op = parseFoldOp(raw)
+    if (op) ops.push(op)
+  }
+  return ops.length > 0 ? { enabled: true, folds: ops } : fallback
 }
 
 function normalizeAnimation(raw: unknown, fallback: AnimationSpec): AnimationSpec {

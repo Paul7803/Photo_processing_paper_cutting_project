@@ -6,13 +6,14 @@
  */
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react'
-import { CANVAS_SIZE, DEFAULT_PAPER_COLOR, type FoldState, type Layer } from '../types/project'
+import { CANVAS_SIZE, DEFAULT_PAPER_COLOR, defaultFoldState, type FoldState, type Layer } from '../types/project'
 import { maskFromDataUrl, maskToDataUrl, maskToImageData, type MaskBuffer } from '../lib/mask'
 import {
-  applyFoldedSymmetryEdit,
+  applyFoldSymmetryEdit,
   foldStartAngleRad,
-  isPointInFoldSector,
-  mapPointToFoldSectors,
+  foldSymmetryTransforms,
+  isPointInFoldRegion,
+  lineFoldClipPolygon,
   normalizeAngleDeg,
   normalizeFoldN,
   stampPattern,
@@ -23,8 +24,8 @@ import { drawFoldGuides, type StampDraft, type Tool, type ToolContext } from './
 export interface MaskCanvasHandle {
   /** 取当前活动图层的掩码缓冲（只读用途：分析/导出）。 */
   getBuffer: () => (MaskBuffer & { layerId: string }) | null
-  /** 触发一次性工具动作（旋转/折叠/展开…）。 */
-  applyTool: () => void
+  /** 触发一次性工具动作（旋转/折叠/展开…）；条件未满足时返回 false。 */
+  applyTool: () => boolean
   /** 将当前印章贴纸草稿正式盖到掩码上（含折叠态对称镜像），并写入撤销栈。 */
   commitStamp: (draft: StampDraft) => boolean
   /** 实时预览整体平移（不修改底层掩码、不进入撤销栈）。 */
@@ -54,7 +55,7 @@ interface Props {
   readOnly?: boolean
 }
 
-const DEFAULT_FOLD: FoldState = { enabled: false, n: 8, angleDeg: 0 }
+const DEFAULT_FOLD: FoldState = defaultFoldState()
 const MIN_SCALE = 0.1
 const MAX_SCALE = 8
 const STAMP_MIN_SIZE = 16
@@ -118,6 +119,41 @@ function hitTestStampBox(
 
   if (Math.abs(lx) <= half && Math.abs(ly) <= half) return 'move'
   return 'outside'
+}
+
+/** 将画布裁剪到全部折痕叠加后的可编辑区域（各折痕可编辑区域的交集）。 */
+function applyFoldStackClip(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  fold: FoldState,
+): void {
+  ctx.beginPath()
+  ctx.rect(0, 0, width, height)
+  ctx.clip()
+  const cx = (width - 1) / 2
+  const cy = (height - 1) / 2
+  const r = Math.hypot(width, height)
+  for (const op of fold.folds) {
+    if (op.kind === 'line') {
+      const poly = lineFoldClipPolygon(width, height, op.line, op.side)
+      if (poly.length < 3) return
+      ctx.beginPath()
+      ctx.moveTo(poly[0].x, poly[0].y)
+      for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y)
+      ctx.closePath()
+      ctx.clip()
+    } else {
+      const n = normalizeFoldN(op.n)
+      const sectorAngle = (2 * Math.PI) / n
+      const startAngle = foldStartAngleRad(op.angleDeg)
+      ctx.beginPath()
+      ctx.moveTo(cx, cy)
+      ctx.arc(cx, cy, r, startAngle, startAngle + sectorAngle)
+      ctx.closePath()
+      ctx.clip()
+    }
+  }
 }
 
 export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanvas(
@@ -441,25 +477,16 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     ctx.rect(0, 0, buf.width, buf.height)
     ctx.clip()
 
-    if (currentFold.enabled) {
-      // 折叠态：非主扇区半透明显示，可用主扇区保持 100% 不透明
+    if (currentFold.enabled && currentFold.folds.length > 0) {
+      // 折叠态：锁定区域半透明显示，可编辑区域（多次折叠的交集）保持 100% 不透明
       ctx.save()
       ctx.globalAlpha = 0.3
       ctx.drawImage(off, 0, 0)
       ctx.restore()
 
-      const cx = buf.width / 2
-      const cy = buf.height / 2
-      const r = Math.hypot(buf.width, buf.height)
-      const n = normalizeFoldN(currentFold.n)
-      const startAngle = foldStartAngleRad(currentFold.angleDeg)
-      const sectorAngle = (2 * Math.PI) / n
       ctx.save()
-      ctx.beginPath()
-      ctx.moveTo(cx, cy)
-      ctx.arc(cx, cy, r, startAngle, startAngle + sectorAngle)
-      ctx.closePath()
-      ctx.clip()
+      applyFoldStackClip(ctx, buf.width, buf.height, currentFold)
+      ctx.globalAlpha = 1
       ctx.shadowColor = 'rgba(8, 22, 16, 0.44)'
       ctx.shadowBlur = 10
       ctx.shadowOffsetX = 0
@@ -486,7 +513,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     ctx.restore()
 
     if (currentFold.enabled) {
-      drawFoldGuides(ctx, buf.width, buf.height, currentFold.n, currentFold.angleDeg, v.scale)
+      drawFoldGuides(ctx, buf.width, buf.height, currentFold, v.scale)
     }
 
     // 纹样印章贴纸草稿：实时渲染纹样预览（折叠态同步渲染各折镜像）+ 可拖拽/缩放/旋转虚线框
@@ -505,32 +532,15 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       ctx.drawImage(previewCanvas, activeStamp.x - padSize / 2, activeStamp.y - padSize / 2)
       ctx.restore()
 
-      // 折叠状态下同步在其余 n-1 个半透明扇区预览对应镜像印章
-      if (currentFold.enabled) {
-        const n = normalizeFoldN(currentFold.n)
-        const sectorAngle = (2 * Math.PI) / n
-        const startAngle = foldStartAngleRad(currentFold.angleDeg)
-        const centers = mapPointToFoldSectors(
-          activeStamp.x,
-          activeStamp.y,
-          buf.width,
-          buf.height,
-          n,
-          currentFold.angleDeg,
-        )
-        for (let k = 1; k < n; k++) {
+      // 折叠状态下同步在锁定区域预览全部折痕生成的镜像印章
+      if (currentFold.enabled && currentFold.folds.length > 0) {
+        const transforms = foldSymmetryTransforms(buf.width, buf.height, currentFold)
+        for (let k = 1; k < transforms.length; k++) {
+          const t = transforms[k]
           ctx.save()
           ctx.globalAlpha = 0.5
-          ctx.translate(centers[k].x, centers[k].y)
-          if (k % 2 === 0) {
-            ctx.rotate(k * sectorAngle)
-          } else {
-            const axis = startAngle + ((k + 1) / 2) * sectorAngle
-            ctx.rotate(axis)
-            ctx.scale(1, -1)
-            ctx.rotate(-axis)
-          }
-          ctx.drawImage(previewCanvas, -padSize / 2, -padSize / 2)
+          ctx.transform(t.m00, t.m10, t.m01, t.m11, t.tx, t.ty)
+          ctx.drawImage(previewCanvas, activeStamp.x - padSize / 2, activeStamp.y - padSize / 2)
           ctx.restore()
         }
       }
@@ -857,7 +867,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       // 在方框外点击：折叠态下忽略非主扇区点击；否则在点击处放置/移入新印章并允许直接拖动
       if (
         currentFold.enabled &&
-        !isPointInFoldSector(pt.x, pt.y, buf.width, buf.height, currentFold.n, currentFold.angleDeg)
+        !isPointInFoldRegion(pt.x, pt.y, buf.width, buf.height, currentFold)
       ) {
         return
       }
@@ -917,14 +927,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
             }
           }
           if (currentFold.enabled && pt) {
-            const allowed = isPointInFoldSector(
-              pt.x,
-              pt.y,
-              buf.width,
-              buf.height,
-              currentFold.n,
-              currentFold.angleDeg,
-            )
+            const allowed = isPointInFoldRegion(pt.x, pt.y, buf.width, buf.height, currentFold)
             canvas.style.cursor = allowed ? 'crosshair' : 'not-allowed'
             return
           }
@@ -932,8 +935,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
         } else if (!readOnly && currentFold.enabled && tool?.group === 'cut' && buf) {
           const pt = toMaskPoint(e)
           const allowed =
-            pt !== null &&
-            isPointInFoldSector(pt.x, pt.y, buf.width, buf.height, currentFold.n, currentFold.angleDeg)
+            pt !== null && isPointInFoldRegion(pt.x, pt.y, buf.width, buf.height, currentFold)
           canvas.style.cursor = allowed ? 'crosshair' : 'not-allowed'
         } else {
           canvas.style.cursor = ''
@@ -963,7 +965,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
         const currentFold = foldRef.current
         if (
           !currentFold.enabled ||
-          isPointInFoldSector(nx, ny, buf.width, buf.height, currentFold.n, currentFold.angleDeg)
+          isPointInFoldRegion(nx, ny, buf.width, buf.height, currentFold)
         ) {
           next = { ...existing, x: nx, y: ny }
         }
@@ -1059,10 +1061,12 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     () => ({
       getBuffer: () => bufferRef.current,
       applyTool: () => {
-        if (!tool?.onApply) return
+        if (!tool?.onApply) return false
         const ctx = makeContext(null)
-        if (ctx) tool.onApply(ctx)
+        if (!ctx) return false
+        const result = tool.onApply(ctx)
         draw()
+        return result !== false
       },
       commitStamp: (draft: StampDraft) => {
         const buf = bufferRef.current
@@ -1070,12 +1074,11 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
         const currentFold = foldRef.current
         let changed = true
         if (currentFold.enabled) {
-          changed = applyFoldedSymmetryEdit(
+          changed = applyFoldSymmetryEdit(
             buf.mask,
             buf.width,
             buf.height,
-            currentFold.n,
-            currentFold.angleDeg,
+            currentFold,
             0,
             (fp) => {
               fp.fill(255)
