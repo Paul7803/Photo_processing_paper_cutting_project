@@ -217,7 +217,7 @@ export function InputStage() {
         params: { ...params },
         stubbed: res.stubbed,
       })
-      setStep('transform')
+      setStep('workbench')
     } catch (err) {
       setError(String(err))
     } finally {
@@ -553,7 +553,7 @@ export function InputStage() {
         <Panel title="说明">
           <p className="text-xs leading-relaxed text-[#a3968a]">
             {kind === 'scratch' ? (
-              '选择基础纸型、尺寸和纸色后点击「确定，进入工作台」，会直接跳过第 2 步进入工作台，可使用折叠、裁剪、挖洞、纹样印章与平移旋转工具自由创作。'
+              '选择基础纸型、尺寸和纸色后点击「确定，进入工作台」，可直接使用折叠、裁剪、挖洞、纹样印章与平移旋转工具自由创作。'
             ) : (
               <>
                 {enhanced ? (
@@ -561,7 +561,7 @@ export function InputStage() {
                     ? '羽纹沿局部明暗和轮廓排列。若杂草被保留，试试居中主体。预览后可调整标记，再点更新预览。'
                     : '建筑模式强调梁柱和窗格。镜像适合正面拍摄、左右对称的建筑。斜拍或建筑群建议保留原视角。'
                 ) : '花鸟照片可试花鸟剪纸，楼阁和地标可试建筑剪纸。汉字支持笔画加粗与边框。'}
-                生成后可在变换页分析孤岛和细线。
+                生成后进入工作台，可在右侧分析孤岛和细线。
               </>
             )}
           </p>

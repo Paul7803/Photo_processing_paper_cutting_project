@@ -93,7 +93,7 @@ export function ExhibitionPanel({
 
   const handleImportFromWorkspace = async () => {
     if (!activeProjectLayer) {
-      showToast('前序工作台暂无剪纸图层，请先在「输入/变换/工作台」生成作品')
+      showToast('前序暂无剪纸图层，请先在「输入 / 工作台」生成作品')
       return
     }
     setBusy(true)

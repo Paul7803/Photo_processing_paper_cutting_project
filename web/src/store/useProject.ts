@@ -18,14 +18,13 @@ import {
   type Project,
 } from '../types/project'
 
-export type StepId = 'input' | 'transform' | 'workbench' | 'showcase' | 'export'
+export type StepId = 'input' | 'workbench' | 'showcase' | 'export'
 
 export const STEPS: { id: StepId; label: string; hint: string }[] = [
   { id: 'input', label: '① 输入', hint: '照片 / 文字描述 / 汉字 / 从零开始' },
-  { id: 'transform', label: '② 变换', hint: '生成剪纸掩码 + 可制造性检查' },
-  { id: 'workbench', label: '③ 工作台', hint: '折叠 · 裁剪 · 展开 · 旋转 · 平移 · 挖洞' },
-  { id: 'showcase', label: '④ 展示', hint: '3D 分层灯箱 + 循环动画' },
-  { id: 'export', label: '⑤ 导出', hint: 'SVG 切割稿 / PNG / 工程文件' },
+  { id: 'workbench', label: '② 工作台', hint: '折叠 · 裁剪 · 展开 · 旋转 · 平移 · 挖洞 · 可制造性检查' },
+  { id: 'showcase', label: '③ 展示', hint: '3D 分层灯箱 + 循环动画' },
+  { id: 'export', label: '④ 导出', hint: 'SVG 切割稿 / PNG / 工程文件' },
 ]
 
 const MAX_HISTORY = 30
