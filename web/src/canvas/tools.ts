@@ -13,8 +13,9 @@ import {
   fillPolygon,
   foldStartAngleRad,
   isPointInFoldRegion,
+  lineFoldClipPolygon,
   lineFoldNormal,
-  mapPointToFoldTargets,
+  mapPathToFoldTargets,
   normalizeAngleDeg,
   normalizeFoldN,
   punchHole,
@@ -199,6 +200,35 @@ function holeEditToFootprint(holeEdit: (mask: Uint8Array) => void): (footprint: 
   }
 }
 
+/** 绘制高对比度选点大头针标记（深色外环 + 亮金填充 + 中心圆点），在红纸与绿垫上均清晰可见。 */
+function drawFoldPin(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  viewScale: number,
+  highlight = false,
+): void {
+  const r = (highlight ? 7 : 6) / viewScale
+  if (highlight) {
+    ctx.beginPath()
+    ctx.arc(x, y, r * 1.65, 0, Math.PI * 2)
+    ctx.fillStyle = 'rgba(255, 212, 82, 0.28)'
+    ctx.fill()
+  }
+  ctx.beginPath()
+  ctx.arc(x, y, r, 0, Math.PI * 2)
+  ctx.fillStyle = '#fff7d6'
+  ctx.fill()
+  ctx.strokeStyle = 'rgba(20, 14, 10, 0.92)'
+  ctx.lineWidth = 2.4 / viewScale
+  ctx.stroke()
+
+  ctx.beginPath()
+  ctx.arc(x, y, r * 0.42, 0, Math.PI * 2)
+  ctx.fillStyle = '#c8102e'
+  ctx.fill()
+}
+
 /** 绘制直线折叠的折痕、可编辑侧方向箭头与两个定位点。 */
 export function drawLineFoldGuides(
   ctx: CanvasRenderingContext2D,
@@ -207,6 +237,7 @@ export function drawLineFoldGuides(
   line: { x1: number; y1: number; x2: number; y2: number },
   side: number,
   viewScale: number,
+  isPreview = false,
 ): void {
   const dx = line.x2 - line.x1
   const dy = line.y2 - line.y1
@@ -223,47 +254,80 @@ export function drawLineFoldGuides(
   ctx.rect(0, 0, width, height)
   ctx.clip()
 
-  // 折痕虚线延伸至整个画布
-  ctx.strokeStyle = 'rgba(200, 16, 46, 0.82)'
-  ctx.lineWidth = 1.75 / viewScale
-  ctx.setLineDash([7 / viewScale, 4 / viewScale])
+  // 预览态下：半透明压暗非编辑侧、轻提亮可编辑侧，让保留方向一目了然
+  if (isPreview) {
+    const lockedPoly = lineFoldClipPolygon(width, height, line, side === 1 ? -1 : 1)
+    if (lockedPoly.length >= 3) {
+      ctx.beginPath()
+      ctx.moveTo(lockedPoly[0].x, lockedPoly[0].y)
+      for (let i = 1; i < lockedPoly.length; i++) ctx.lineTo(lockedPoly[i].x, lockedPoly[i].y)
+      ctx.closePath()
+      ctx.fillStyle = 'rgba(10, 14, 12, 0.24)'
+      ctx.fill()
+    }
+    const activePoly = lineFoldClipPolygon(width, height, line, side === 1 ? 1 : -1)
+    if (activePoly.length >= 3) {
+      ctx.beginPath()
+      ctx.moveTo(activePoly[0].x, activePoly[0].y)
+      for (let i = 1; i < activePoly.length; i++) ctx.lineTo(activePoly[i].x, activePoly[i].y)
+      ctx.closePath()
+      ctx.fillStyle = 'rgba(255, 234, 168, 0.1)'
+      ctx.fill()
+    }
+  }
+
+  // 折痕虚线延伸至整个画布：深色描边打底 + 亮金虚线，红纸与绿垫上均有高对比度
+  const xStart = mx - ux * reach
+  const yStart = my - uy * reach
+  const xEnd = mx + ux * reach
+  const yEnd = my + uy * reach
+  ctx.lineCap = 'round'
+
+  ctx.strokeStyle = 'rgba(16, 12, 10, 0.85)'
+  ctx.lineWidth = (isPreview ? 5.2 : 4.4) / viewScale
+  ctx.setLineDash([10 / viewScale, 6 / viewScale])
   ctx.beginPath()
-  ctx.moveTo(mx - ux * reach, my - uy * reach)
-  ctx.lineTo(mx + ux * reach, my + uy * reach)
+  ctx.moveTo(xStart, yStart)
+  ctx.lineTo(xEnd, yEnd)
   ctx.stroke()
 
-  // 可编辑侧方向箭头
+  ctx.strokeStyle = isPreview ? '#ffd859' : '#fff0b8'
+  ctx.lineWidth = (isPreview ? 2.6 : 2.1) / viewScale
+  ctx.beginPath()
+  ctx.moveTo(xStart, yStart)
+  ctx.lineTo(xEnd, yEnd)
+  ctx.stroke()
+
+  // 可编辑侧方向箭头（双层描边）
   const normal = lineFoldNormal(line, side)
-  const arrowLen = Math.min(width, height) * 0.12
+  const arrowLen = Math.min(width, height) * 0.13
   const ax = mx + normal.x * arrowLen
   const ay = my + normal.y * arrowLen
-  ctx.setLineDash([])
-  ctx.strokeStyle = 'rgba(200, 16, 46, 0.92)'
-  ctx.lineWidth = 1.6 / viewScale
-  ctx.beginPath()
-  ctx.moveTo(mx, my)
-  ctx.lineTo(ax, ay)
-  const head = 8 / viewScale
+  const head = 11 / viewScale
   const angle = Math.atan2(normal.y, normal.x)
-  ctx.moveTo(ax, ay)
-  ctx.lineTo(ax - head * Math.cos(angle - 0.5), ay - head * Math.sin(angle - 0.5))
-  ctx.moveTo(ax, ay)
-  ctx.lineTo(ax - head * Math.cos(angle + 0.5), ay - head * Math.sin(angle + 0.5))
+  const drawArrowPath = () => {
+    ctx.beginPath()
+    ctx.moveTo(mx, my)
+    ctx.lineTo(ax, ay)
+    ctx.moveTo(ax, ay)
+    ctx.lineTo(ax - head * Math.cos(angle - 0.52), ay - head * Math.sin(angle - 0.52))
+    ctx.moveTo(ax, ay)
+    ctx.lineTo(ax - head * Math.cos(angle + 0.52), ay - head * Math.sin(angle + 0.52))
+  }
+  ctx.setLineDash([])
+  ctx.strokeStyle = 'rgba(16, 12, 10, 0.88)'
+  ctx.lineWidth = 4.6 / viewScale
+  drawArrowPath()
+  ctx.stroke()
+
+  ctx.strokeStyle = '#ffd859'
+  ctx.lineWidth = 2.3 / viewScale
+  drawArrowPath()
   ctx.stroke()
 
   // 两个选点定位标记
-  for (const p of [
-    { x: line.x1, y: line.y1 },
-    { x: line.x2, y: line.y2 },
-  ]) {
-    ctx.beginPath()
-    ctx.arc(p.x, p.y, 5 / viewScale, 0, Math.PI * 2)
-    ctx.fillStyle = '#fff5e6'
-    ctx.fill()
-    ctx.strokeStyle = '#c8102e'
-    ctx.lineWidth = 1.8 / viewScale
-    ctx.stroke()
-  }
+  drawFoldPin(ctx, line.x1, line.y1, viewScale, isPreview)
+  drawFoldPin(ctx, line.x2, line.y2, viewScale, isPreview)
   ctx.restore()
 }
 
@@ -274,6 +338,7 @@ function drawRadialFoldGuides(
   rawN: number,
   angleDeg: number,
   viewScale: number,
+  isPreview = false,
 ): void {
   const n = normalizeFoldN(rawN)
   const cx = (width - 1) / 2
@@ -281,6 +346,7 @@ function drawRadialFoldGuides(
   const r = Math.hypot(cx, cy)
   const sectorAngle = (2 * Math.PI) / n
   const startAngle = foldStartAngleRad(angleDeg)
+  const endAngle = startAngle + sectorAngle
 
   ctx.save()
   // 裁剪在画布边界内，避免折痕线溢出画布外框
@@ -288,35 +354,63 @@ function drawRadialFoldGuides(
   ctx.rect(0, 0, width, height)
   ctx.clip()
 
-  // 所有折痕虚线
-  ctx.strokeStyle = 'rgba(200, 16, 46, 0.35)'
-  ctx.lineWidth = 1 / viewScale
-  ctx.setLineDash([6 / viewScale, 4 / viewScale])
-  for (let k = 0; k < n; k++) {
-    const a = startAngle + k * sectorAngle
+  // 预览态下压暗非主扇区、轻提亮可编辑主扇区
+  if (isPreview) {
     ctx.beginPath()
     ctx.moveTo(cx, cy)
-    ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r)
-    ctx.stroke()
+    ctx.arc(cx, cy, r, endAngle, startAngle + Math.PI * 2)
+    ctx.closePath()
+    ctx.fillStyle = 'rgba(10, 14, 12, 0.24)'
+    ctx.fill()
   }
 
-  // 可用主扇区高亮实线边界
-  ctx.setLineDash([])
-  ctx.fillStyle = 'rgba(200, 16, 46, 0.05)'
+  ctx.fillStyle = isPreview ? 'rgba(255, 234, 168, 0.14)' : 'rgba(255, 234, 168, 0.08)'
   ctx.beginPath()
   ctx.moveTo(cx, cy)
-  ctx.arc(cx, cy, r, startAngle, startAngle + sectorAngle)
+  ctx.arc(cx, cy, r, startAngle, endAngle)
   ctx.closePath()
   ctx.fill()
 
-  ctx.strokeStyle = 'rgba(200, 16, 46, 0.9)'
-  ctx.lineWidth = 1.75 / viewScale
-  ctx.beginPath()
-  ctx.moveTo(cx, cy)
-  ctx.lineTo(cx + Math.cos(startAngle) * r, cy + Math.sin(startAngle) * r)
-  ctx.moveTo(cx, cy)
-  ctx.lineTo(cx + Math.cos(startAngle + sectorAngle) * r, cy + Math.sin(startAngle + sectorAngle) * r)
-  ctx.stroke()
+  // 所有折痕虚线：深色外描边 + 亮米白虚线，红纸上也能一眼看清
+  ctx.lineCap = 'round'
+  ctx.setLineDash([8 / viewScale, 5 / viewScale])
+  const strokeAllRays = () => {
+    ctx.beginPath()
+    for (let k = 0; k < n; k++) {
+      const a = startAngle + k * sectorAngle
+      ctx.moveTo(cx, cy)
+      ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r)
+    }
+    ctx.stroke()
+  }
+  ctx.strokeStyle = isPreview ? 'rgba(16, 12, 10, 0.78)' : 'rgba(16, 12, 10, 0.62)'
+  ctx.lineWidth = (isPreview ? 3.8 : 3.0) / viewScale
+  strokeAllRays()
+
+  ctx.strokeStyle = isPreview ? 'rgba(255, 246, 214, 0.94)' : 'rgba(255, 246, 214, 0.78)'
+  ctx.lineWidth = (isPreview ? 1.9 : 1.5) / viewScale
+  strokeAllRays()
+
+  // 可用主扇区高亮实线边界（深色打底 + 亮金色实线）
+  ctx.setLineDash([])
+  const strokeActiveRays = () => {
+    ctx.beginPath()
+    ctx.moveTo(cx, cy)
+    ctx.lineTo(cx + Math.cos(startAngle) * r, cy + Math.sin(startAngle) * r)
+    ctx.moveTo(cx, cy)
+    ctx.lineTo(cx + Math.cos(endAngle) * r, cy + Math.sin(endAngle) * r)
+    ctx.stroke()
+  }
+  ctx.strokeStyle = 'rgba(16, 12, 10, 0.9)'
+  ctx.lineWidth = (isPreview ? 5.0 : 4.2) / viewScale
+  strokeActiveRays()
+
+  ctx.strokeStyle = '#ffd859'
+  ctx.lineWidth = (isPreview ? 2.5 : 2.1) / viewScale
+  strokeActiveRays()
+
+  // 折叠中心定位点
+  drawFoldPin(ctx, cx, cy, viewScale, isPreview)
   ctx.restore()
 }
 
@@ -363,7 +457,7 @@ export const TOOLS: Tool[] = [
     },
     renderOverlay: (ctx, width, height, params, viewScale) => {
       const n = normalizeFoldN(numParam(params, 'n', 8))
-      drawRadialFoldGuides(ctx, width, height, n, 0, viewScale)
+      drawRadialFoldGuides(ctx, width, height, n, 0, viewScale, true)
     },
   },
   {
@@ -435,30 +529,38 @@ export const TOOLS: Tool[] = [
       ctx.rect(0, 0, width, height)
       ctx.clip()
       if (draft?.b) {
-        drawLineFoldGuides(ctx, width, height, { x1: draft.a.x, y1: draft.a.y, x2: draft.b.x, y2: draft.b.y }, side, viewScale)
+        drawLineFoldGuides(
+          ctx,
+          width,
+          height,
+          { x1: draft.a.x, y1: draft.a.y, x2: draft.b.x, y2: draft.b.y },
+          side,
+          viewScale,
+          true,
+        )
       } else if (draft) {
-        ctx.beginPath()
-        ctx.arc(draft.a.x, draft.a.y, 5 / viewScale, 0, Math.PI * 2)
-        ctx.fillStyle = '#fff5e6'
-        ctx.fill()
-        ctx.strokeStyle = '#c8102e'
-        ctx.lineWidth = 1.8 / viewScale
-        ctx.stroke()
+        drawFoldPin(ctx, draft.a.x, draft.a.y, viewScale, true)
       }
       const tip = !draft
         ? '直线折叠：在画布点击第 1 个点'
         : !draft.b
           ? '直线折叠：再点击第 2 个点确定折痕，随后点「确定直线折叠」'
           : '折痕已确定：可重新点击选点，或点「确定直线折叠」应用'
-      ctx.font = `${13 / viewScale}px sans-serif`
+      const fontSize = 13 / viewScale
+      ctx.font = `600 ${fontSize}px sans-serif`
       ctx.textAlign = 'left'
       ctx.textBaseline = 'top'
-      ctx.lineWidth = 3.5 / viewScale
-      ctx.strokeStyle = 'rgba(245, 239, 230, 0.92)'
-      ctx.fillStyle = '#7a1b25'
+      const padX = 10 / viewScale
+      const padY = 6 / viewScale
       const tx = 10 / viewScale
       const ty = 10 / viewScale
-      ctx.strokeText(tip, tx, ty)
+      const textW = ctx.measureText(tip).width
+      ctx.fillStyle = 'rgba(20, 15, 12, 0.82)'
+      ctx.fillRect(tx - padX * 0.4, ty - padY * 0.4, textW + padX * 0.8, fontSize + padY * 1.1)
+      ctx.strokeStyle = 'rgba(255, 216, 89, 0.55)'
+      ctx.lineWidth = 1 / viewScale
+      ctx.strokeRect(tx - padX * 0.4, ty - padY * 0.4, textW + padX * 0.8, fontSize + padY * 1.1)
+      ctx.fillStyle = '#fff4d6'
       ctx.fillText(tip, tx, ty)
       ctx.restore()
     },
@@ -467,14 +569,22 @@ export const TOOLS: Tool[] = [
     id: 'fold.unfold',
     label: '展开',
     group: 'fold',
-    hint: '退出全部折叠状态，恢复整张剪纸的完整不透明显示与自由编辑（用撤销可逐次退回上一折）',
+    hint: '逐层展开最近一次折叠；当展开最后一次折叠后退出折叠状态',
     stubbed: false,
     onApply: (ctx) => {
       const folds = ctx.fold.folds ?? []
       if (!ctx.fold.enabled || folds.length === 0) return false
       ctx.commit()
-      ctx.setFold(defaultFoldState())
-      ctx.log(`展开（退出全部 ${folds.length} 次折叠）`, { foldCount: folds.length })
+      const remaining = folds.slice(0, -1)
+      if (remaining.length > 0) {
+        ctx.setFold({ enabled: true, folds: remaining })
+        ctx.log(`展开上一折（剩余 ${remaining.length} 次折叠）`, {
+          remainingFolds: remaining.length,
+        })
+      } else {
+        ctx.setFold(defaultFoldState())
+        ctx.log('展开（退出折叠状态）', { remainingFolds: 0 })
+      }
       return true
     },
   },
@@ -569,15 +679,11 @@ export const TOOLS: Tool[] = [
         return
       }
 
-      // 折叠状态下同步预览全部对称位置（放射折叠 n 个扇区 / 直线折叠镜像）的裁剪虚线
-      const count = mapPointToFoldTargets(scissorsPath[0].x, scissorsPath[0].y, width, height, fold).length
-      const perTarget: MaskPoint[][] = Array.from({ length: count }, () => [])
-      for (const p of scissorsPath) {
-        const mapped = mapPointToFoldTargets(p.x, p.y, width, height, fold)
-        for (let k = 0; k < count; k++) perTarget[k].push(mapped[k])
-      }
-      for (let k = 0; k < count; k++) {
-        drawStrokePath(perTarget[k], k === 0 ? 1 : 0.4)
+      // 折叠状态下同步预览全部物理镜像位置（按折叠栈逆序展开）的裁剪虚线
+      const mappedPaths = mapPathToFoldTargets(scissorsPath, width, height, fold)
+      for (let k = 0; k < mappedPaths.length; k++) {
+        if (mappedPaths[k].length < 2) continue
+        drawStrokePath(mappedPaths[k], k === 0 ? 1 : 0.4)
       }
     },
   },
@@ -801,10 +907,10 @@ export const TOOLS: Tool[] = [
         drawSeg(bridgeDrag.start, bridgeDrag.end, 0.7)
         return
       }
-      const starts = mapPointToFoldTargets(bridgeDrag.start.x, bridgeDrag.start.y, width, height, fold)
-      const ends = mapPointToFoldTargets(bridgeDrag.end.x, bridgeDrag.end.y, width, height, fold)
-      for (let k = 0; k < starts.length; k++) {
-        drawSeg(starts[k], ends[k], k === 0 ? 0.72 : 0.3)
+      const segs = mapPathToFoldTargets([bridgeDrag.start, bridgeDrag.end], width, height, fold)
+      for (let k = 0; k < segs.length; k++) {
+        if (segs[k].length < 2) continue
+        drawSeg(segs[k][0], segs[k][1], k === 0 ? 0.72 : 0.3)
       }
     },
   },

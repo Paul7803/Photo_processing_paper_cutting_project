@@ -11,7 +11,7 @@ import { maskFromDataUrl, maskToDataUrl, maskToImageData, type MaskBuffer } from
 import {
   applyFoldSymmetryEdit,
   foldStartAngleRad,
-  foldSymmetryTransforms,
+  foldTransformsAtPoint,
   isPointInFoldRegion,
   lineFoldClipPolygon,
   normalizeAngleDeg,
@@ -390,6 +390,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     if (!ctx) return
 
     ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.globalAlpha = 1
     const v = viewRef.current
     const tableSurface = surfaceRectRef.current !== null
 
@@ -581,9 +582,15 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       ctx.drawImage(previewCanvas, activeStamp.x - padSize / 2, activeStamp.y - padSize / 2)
       ctx.restore()
 
-      // 折叠状态下同步在锁定区域预览全部折痕生成的镜像印章
+      // 折叠状态下同步在锁定区域预览实际存在物理纸层的镜像印章
       if (currentFold.enabled && currentFold.folds.length > 0) {
-        const transforms = foldSymmetryTransforms(buf.width, buf.height, currentFold)
+        const transforms = foldTransformsAtPoint(
+          activeStamp.x,
+          activeStamp.y,
+          buf.width,
+          buf.height,
+          currentFold,
+        )
         for (let k = 1; k < transforms.length; k++) {
           const t = transforms[k]
           ctx.save()

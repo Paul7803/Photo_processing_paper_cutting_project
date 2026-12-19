@@ -79,7 +79,9 @@ export function WorkbenchStage({
     cy: number,
   ) => { x: number; y: number; width: number; height: number } | null
 } = {}) {
-  const { project, busy, update, commit, undo, redo, pushOp, setBusy, setError, setStep } = useProject()
+  const { project, past, future, busy, update, commit, undo, redo, pushOp, setBusy, setError, setStep } = useProject()
+  const canUndo = past.length > 0
+  const canRedo = future.length > 0
   const canvasRef = useRef<MaskCanvasHandle>(null)
 
   const [toolId, setToolId] = useState<string>('view.pan')
@@ -102,12 +104,45 @@ export function WorkbenchStage({
     setStampDraft(null)
     resetLineFoldDraft()
     commit()
+    const remaining = foldOps.slice(0, -1)
+    if (remaining.length > 0) {
+      update((p) => {
+        p.fold = { enabled: true, folds: remaining }
+      })
+      pushOp({
+        tool: 'fold.unfold',
+        label: `展开上一折（剩余 ${remaining.length} 次折叠）`,
+        params: { remainingFolds: remaining.length },
+        stubbed: false,
+      })
+    } else {
+      update((p) => {
+        p.fold = defaultFoldState()
+      })
+      pushOp({
+        tool: 'fold.unfold',
+        label: '展开（退出折叠状态）',
+        params: { remainingFolds: 0 },
+        stubbed: false,
+      })
+      if (toolId === 'fold.unfold' || toolId === 'fold.line' || toolId === 'fold.fold') {
+        setToolId('view.pan')
+      }
+    }
+  }
+
+  const handleUnfoldAll = () => {
+    if (!fold.enabled || foldOps.length === 0) return
+    canvasRef.current?.cancelTranslate()
+    setStampDraft(null)
+    resetLineFoldDraft()
+    commit()
     update((p) => {
       p.fold = defaultFoldState()
     })
     pushOp({
-      tool: 'fold.unfold',
-      label: `展开（退出全部 ${foldOps.length} 次折叠）`,
+      tool: 'fold.unfoldAll',
+      label: `全部展开（退出全部 ${foldOps.length} 次折叠）`,
       params: { foldCount: foldOps.length },
       stubbed: false,
     })
@@ -360,7 +395,9 @@ export function WorkbenchStage({
                 const title =
                   t.id === 'fold.unfold' && !fold.enabled
                     ? '请先使用「对称折叠」或「直线折叠」进入折叠状态'
-                    : t.hint
+                    : t.id === 'fold.unfold' && foldOps.length > 1
+                      ? `逐层展开最近一次折叠（当前共 ${foldOps.length} 次折叠）`
+                      : t.hint
                 return (
                   <button
                     key={t.id}
@@ -377,7 +414,11 @@ export function WorkbenchStage({
                             : 'text-[#a3968a] hover:bg-white/5'
                     }`}
                   >
-                    <span>{t.label}</span>
+                    <span>
+                      {t.id === 'fold.unfold' && foldOps.length > 1
+                        ? `展开上一折 (${foldOps.length})`
+                        : t.label}
+                    </span>
                     <StubBadge show={t.stubbed} label="待实现" />
                   </button>
                 )
@@ -426,6 +467,15 @@ export function WorkbenchStage({
                     切换编辑侧
                   </button>
                 )}
+                {foldOps.length > 1 && (
+                  <button
+                    onClick={handleUnfoldAll}
+                    title={`一次退出全部 ${foldOps.length} 次折叠`}
+                    className="rounded bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-200 hover:bg-amber-500/25"
+                  >
+                    全部展开
+                  </button>
+                )}
               </>
             )}
             <StubBadge show={!!tool?.stubbed} label="待实现" />
@@ -433,15 +483,17 @@ export function WorkbenchStage({
           <div className="flex items-center gap-1">
             <button
               onClick={undo}
-              className="rounded bg-white/10 p-1.5 text-[#f2e9dc] hover:bg-white/15"
-              title="撤销"
+              disabled={!canUndo}
+              className="rounded bg-white/10 p-1.5 text-[#f2e9dc] hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-35"
+              title={canUndo ? '撤销' : '已回到初始状态'}
             >
               <Undo2 className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={redo}
-              className="rounded bg-white/10 p-1.5 text-[#f2e9dc] hover:bg-white/15"
-              title="重做"
+              disabled={!canRedo}
+              className="rounded bg-white/10 p-1.5 text-[#f2e9dc] hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-35"
+              title={canRedo ? '重做' : '没有可重做的操作'}
             >
               <Redo2 className="h-3.5 w-3.5" />
             </button>

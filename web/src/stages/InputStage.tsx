@@ -163,7 +163,7 @@ export function InputStage() {
       fanInnerRatio: scratchFanInnerRatio,
     })
     const maskDataUrl = maskToDataUrl(buf)
-    commit()
+    if (useProject.getState().project.layers.length > 0) commit()
     update((p) => {
       p.report = null
       p.fold = defaultFoldState()
@@ -212,7 +212,7 @@ export function InputStage() {
         setPreview({ image: imageUrl, params, result: res })
         return
       }
-      commit()
+      if (useProject.getState().project.layers.length > 0) commit()
       const sourceValue = kind === 'photo' ? imageUrl : kind === 'text' ? prompt : glyph
       update((p) => {
         p.report = null

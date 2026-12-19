@@ -7,7 +7,7 @@
  * - 所有写入严格保持二值（0 或 255），不做抗锯齿插值
  */
 
-import type { FoldLine, FoldState } from '../types/project'
+import type { FoldLine, FoldOp, FoldState } from '../types/project'
 
 export interface MaskPoint {
   x: number
@@ -710,6 +710,24 @@ export function lineFoldNormal(line: FoldLine, side: number): MaskPoint {
   return { x: (-dy / len) * side, y: (dx / len) * side }
 }
 
+/** 判断点是否位于单次折叠操作的可编辑区域内。 */
+function isPointInFoldOp(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  op: FoldOp,
+): boolean {
+  if (op.kind === 'line') {
+    return isPointInLineFoldSide(x, y, op.line, op.side)
+  }
+  const cx = (width - 1) / 2
+  const cy = (height - 1) / 2
+  const n = normalizeFoldN(op.n)
+  const sectorAngle = TWO_PI / n
+  return isInPrimarySector(x - cx, y - cy, sectorAngle, foldStartAngleRad(op.angleDeg))
+}
+
 /** 判断点是否位于全部折痕叠加后的可编辑区域（放射折叠主扇区 ∩ 直线折叠半平面）。 */
 function isPointInFoldStack(
   x: number,
@@ -718,18 +736,8 @@ function isPointInFoldStack(
   height: number,
   folds: FoldState['folds'],
 ): boolean {
-  const cx = (width - 1) / 2
-  const cy = (height - 1) / 2
   for (const op of folds) {
-    if (op.kind === 'line') {
-      if (!isPointInLineFoldSide(x, y, op.line, op.side)) return false
-    } else {
-      const n = normalizeFoldN(op.n)
-      const sectorAngle = TWO_PI / n
-      if (!isInPrimarySector(x - cx, y - cy, sectorAngle, foldStartAngleRad(op.angleDeg))) {
-        return false
-      }
-    }
+    if (!isPointInFoldOp(x, y, width, height, op)) return false
   }
   return true
 }
@@ -833,27 +841,113 @@ function transformKey(t: FoldTransform): string {
     .join(',')
 }
 
-function foldGenerators(fold: FoldState, width: number, height: number): FoldTransform[] {
-  const cx = (width - 1) / 2
-  const cy = (height - 1) / 2
-  const gens: FoldTransform[] = []
-  for (const op of fold.folds) {
-    if (op.kind === 'line') {
-      gens.push(reflectLineTransform(op.line))
+function rotateAroundTransform(cx: number, cy: number, angleRad: number): FoldTransform {
+  const c = Math.cos(angleRad)
+  const s = Math.sin(angleRad)
+  return {
+    m00: c,
+    m01: -s,
+    m10: s,
+    m11: c,
+    tx: cx - (c * cx - s * cy),
+    ty: cy - (s * cx + c * cy),
+  }
+}
+
+function radialSectorTransforms(
+  cx: number,
+  cy: number,
+  rawN: number,
+  angleDeg: number,
+): FoldTransform[] {
+  const n = normalizeFoldN(rawN)
+  const sectorAngle = TWO_PI / n
+  const startAngle = foldStartAngleRad(angleDeg)
+  const out: FoldTransform[] = []
+  for (let k = 0; k < n; k++) {
+    if (k === 0) {
+      out.push(IDENTITY_TRANSFORM)
+    } else if (k % 2 === 0) {
+      out.push(rotateAroundTransform(cx, cy, k * sectorAngle))
     } else {
-      const n = normalizeFoldN(op.n)
-      const sectorAngle = TWO_PI / n
-      const startAngle = foldStartAngleRad(op.angleDeg)
-      gens.push(reflectAxisTransform(cx, cy, startAngle))
-      if (n > 2) gens.push(reflectAxisTransform(cx, cy, startAngle + sectorAngle))
+      out.push(reflectAxisTransform(cx, cy, startAngle + ((k + 1) / 2) * sectorAngle))
     }
   }
-  return gens
+  return out
+}
+
+interface FoldUnfoldCheck {
+  op: FoldOp
+  atTransform: FoldTransform
+}
+
+interface FoldUnfoldBranch {
+  transform: FoldTransform
+  checks: FoldUnfoldCheck[]
+}
+
+function passesBranchChecks(
+  branch: FoldUnfoldBranch,
+  srcX: number,
+  srcY: number,
+  width: number,
+  height: number,
+): boolean {
+  for (let i = 0; i < branch.checks.length; i++) {
+    const chk = branch.checks[i]
+    const mid = applyFoldTransform(chk.atTransform, srcX, srcY)
+    if (!isPointInFoldOp(mid.x, mid.y, width, height, chk.op)) return false
+  }
+  return true
 }
 
 /**
- * 计算全部已应用折痕生成的对称变换群（含恒等变换，恒等变换位于首位）。
- * 单条折痕时与旧的放射/直线折叠映射一致；多条折痕时取生成元闭包，自动支持叠加镜像。
+ * 按物理折叠顺序的逆序（从最后一次折叠逐层展开到第一次折叠）构建全部展开分支：
+ * - k 次直线折叠最多产生 2^k 个物理纸层（而非无限反射群闭包）；
+ * - 每个分支携带中间展开点的物理域校验（checks）：若某层在展开前序折痕时落在该折痕的空白侧，
+ *   说明折叠前该位置并无纸层，展开时自动忽略，从而严格符合真实折纸几何。
+ */
+function buildFoldUnfoldBranches(
+  width: number,
+  height: number,
+  folds: FoldOp[],
+): FoldUnfoldBranch[] {
+  const cx = (width - 1) / 2
+  const cy = (height - 1) / 2
+  let branches: FoldUnfoldBranch[] = [{ transform: IDENTITY_TRANSFORM, checks: [] }]
+
+  for (let i = folds.length - 1; i >= 0; i--) {
+    const op = folds[i]
+    const stepTransforms =
+      op.kind === 'line'
+        ? [IDENTITY_TRANSFORM, reflectLineTransform(op.line)]
+        : radialSectorTransforms(cx, cy, op.n, op.angleDeg)
+    const nextBranches: FoldUnfoldBranch[] = []
+    for (const branch of branches) {
+      // 恒等分支对应的源点已在全部折痕交集内，无需额外域校验
+      const checks =
+        branch.transform === IDENTITY_TRANSFORM
+          ? branch.checks
+          : [...branch.checks, { op, atTransform: branch.transform }]
+      for (const stepT of stepTransforms) {
+        const composed =
+          stepT === IDENTITY_TRANSFORM
+            ? branch.transform
+            : branch.transform === IDENTITY_TRANSFORM
+              ? stepT
+              : composeTransforms(stepT, branch.transform)
+        nextBranches.push({ transform: composed, checks })
+        if (nextBranches.length >= MAX_FOLD_TRANSFORMS) break
+      }
+      if (nextBranches.length >= MAX_FOLD_TRANSFORMS) break
+    }
+    branches = nextBranches
+  }
+  return branches
+}
+
+/**
+ * 返回按当前折叠栈逆序展开得到的全部候选等距变换（恒等变换位于首位）。
  */
 export function foldSymmetryTransforms(
   width: number,
@@ -862,24 +956,44 @@ export function foldSymmetryTransforms(
 ): FoldTransform[] {
   const folds = fold.folds ?? []
   if (folds.length === 0) return [IDENTITY_TRANSFORM]
-  const gens = foldGenerators({ ...fold, folds }, width, height)
-  const result: FoldTransform[] = [IDENTITY_TRANSFORM]
-  const seen = new Set<string>([transformKey(IDENTITY_TRANSFORM)])
-  for (let i = 0; i < result.length && result.length < MAX_FOLD_TRANSFORMS; i++) {
-    const cur = result[i]
-    for (const gen of gens) {
-      const next = composeTransforms(gen, cur)
-      const key = transformKey(next)
-      if (seen.has(key)) continue
-      seen.add(key)
-      result.push(next)
-      if (result.length >= MAX_FOLD_TRANSFORMS) break
-    }
+  const branches = buildFoldUnfoldBranches(width, height, folds)
+  const result: FoldTransform[] = []
+  const seen = new Set<string>()
+  for (const b of branches) {
+    const key = transformKey(b.transform)
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(b.transform)
   }
-  return result
+  return result.length > 0 ? result : [IDENTITY_TRANSFORM]
 }
 
-/** 将可编辑区内的点映射到全部对称位置（支持多次折叠叠加）。 */
+/**
+ * 返回在指定源点 (x, y) 处实际存在物理纸层的展开变换列表（用于印章等固定中心元素的镜像预览）。
+ */
+export function foldTransformsAtPoint(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  fold: FoldState,
+): FoldTransform[] {
+  const folds = fold.folds ?? []
+  if (!fold.enabled || folds.length === 0) return [IDENTITY_TRANSFORM]
+  const branches = buildFoldUnfoldBranches(width, height, folds)
+  const result: FoldTransform[] = []
+  const seen = new Set<string>()
+  for (const b of branches) {
+    if (!passesBranchChecks(b, x, y, width, height)) continue
+    const key = transformKey(b.transform)
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(b.transform)
+  }
+  return result.length > 0 ? result : [IDENTITY_TRANSFORM]
+}
+
+/** 将可编辑区内的点按逆序展开映射到全部物理对称位置（支持多次折叠叠加）。 */
 export function mapPointToFoldTargets(
   x: number,
   y: number,
@@ -896,15 +1010,47 @@ export function mapPointToFoldTargets(
     }
     return mapPointToFoldSectors(x, y, width, height, op.n, op.angleDeg)
   }
-  const transforms = foldSymmetryTransforms(width, height, fold)
+  const branches = buildFoldUnfoldBranches(width, height, folds)
   const out: MaskPoint[] = []
-  for (const t of transforms) {
-    const p = applyFoldTransform(t, x, y)
+  for (const b of branches) {
+    if (!passesBranchChecks(b, x, y, width, height)) continue
+    const p = applyFoldTransform(b.transform, x, y)
     if (out.some((q) => Math.abs(q.x - p.x) < 0.25 && Math.abs(q.y - p.y) < 0.25)) continue
     out.push(p)
     if (out.length >= MAX_FOLD_TRANSFORMS) break
   }
   return out.length > 0 ? out : [{ x, y }]
+}
+
+/**
+ * 将可编辑区内的一条折线路径按逆序展开映射到全部物理对称路径（索引 0 为原始主路径，其余为镜像路径）。
+ * 若某镜像分支只在局部区域有物理纸层，自动拆分为连续有效子段，避免跨层连线或空点异常。
+ */
+export function mapPathToFoldTargets(
+  points: MaskPoint[],
+  width: number,
+  height: number,
+  fold: FoldState,
+): MaskPoint[][] {
+  if (points.length === 0) return []
+  const folds = fold.folds ?? []
+  if (!fold.enabled || folds.length === 0) return [points]
+  const branches = buildFoldUnfoldBranches(width, height, folds)
+  const paths: MaskPoint[][] = []
+  for (let bIdx = 0; bIdx < branches.length; bIdx++) {
+    const b = branches[bIdx]
+    let current: MaskPoint[] = []
+    for (const p of points) {
+      if (bIdx === 0 || passesBranchChecks(b, p.x, p.y, width, height)) {
+        current.push(bIdx === 0 ? p : applyFoldTransform(b.transform, p.x, p.y))
+      } else if (current.length > 0) {
+        paths.push(current)
+        current = []
+      }
+    }
+    if (current.length > 0) paths.push(current)
+  }
+  return paths.length > 0 ? paths : [points]
 }
 
 /** 用直线折痕的可编辑半平面裁剪画布矩形，返回用于 Canvas clip 的多边形顶点。 */
@@ -1200,9 +1346,10 @@ function applyFoldStackSymmetryEdit(
     { x: padMinX, y: padMaxY },
     { x: padMaxX, y: padMaxY },
   ]
-  const transforms = foldSymmetryTransforms(width, height, fold)
+  const branches = buildFoldUnfoldBranches(width, height, fold.folds)
 
-  for (const t of transforms) {
+  for (const branch of branches) {
+    const t = branch.transform
     const inv = invertFoldTransform(t)
     let bMinX = Infinity
     let bMaxX = -Infinity
@@ -1231,6 +1378,9 @@ function applyFoldStackSymmetryEdit(
           src.y < padMinY - 1 ||
           src.y > padMaxY + 1
         ) {
+          continue
+        }
+        if (branch.checks.length > 0 && !passesBranchChecks(branch, src.x, src.y, width, height)) {
           continue
         }
         const fx0 = Math.floor(src.x)

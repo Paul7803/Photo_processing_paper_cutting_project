@@ -8,6 +8,7 @@ import {
   foldToSector,
   isPointInFoldRegion,
   isPointInFoldSector,
+  mapPathToFoldTargets,
   mapPointToFoldSectors,
   mapPointToFoldTargets,
   reflectPointAcrossLine,
@@ -424,6 +425,98 @@ test('multi-fold stack clips to intersection and mirrors edits across all crease
     [...centers].sort(),
     ['32,40', '32,88', '96,40', '96,88'],
   )
+})
+
+test('multi-line angled folds unfold sequentially to at most 2^k physical copies (not infinite group)', () => {
+  const size = 256
+  // 第 1 折：竖直中线 x=128，保留右侧 x>=128（(128,0)->(128,255) 的左侧为 side=-1）
+  // 第 2 折：非正交斜折痕（约 37°），保留右下方
+  const fold = {
+    enabled: true,
+    folds: [
+      { kind: 'line', line: { x1: 128, y1: 0, x2: 128, y2: 255 }, side: -1 },
+      { kind: 'line', line: { x1: 128, y1: 128, x2: 228, y2: 203 }, side: 1 },
+    ],
+  }
+  const p = { x: 160, y: 200 }
+  assert.equal(isPointInFoldRegion(p.x, p.y, size, size, fold), true)
+
+  // 逆序展开：先关于第 2 折反射，再对落在第 1 折可编辑侧的点关于 x=128 反射，至多 4 个点
+  const targets = mapPointToFoldTargets(p.x, p.y, size, size, fold)
+  assert.ok(targets.length === 2 || targets.length === 4, `expected 2 or 4 targets, got ${targets.length}`)
+
+  const work = new Uint8Array(size * size).fill(255)
+  const applied = applyFoldSymmetryEdit(work, size, size, fold, 0, (fp) => {
+    drawDisc(fp, size, size, p.x, p.y, 8, 255)
+  })
+  assert.equal(applied, true)
+
+  // 每个物理映射中心都应被挖空，且总镂空面积与 targets.length 个圆孔一致（绝不会出现 128 个孔）
+  for (const t of targets) {
+    assert.equal(work[Math.round(t.y) * size + Math.round(t.x)], 0)
+  }
+  const singleDiscArea = Math.PI * 8 * 8
+  const actualHoles = size * size - countPaper(work)
+  assert.ok(
+    actualHoles > singleDiscArea * targets.length * 0.75 &&
+      actualHoles < singleDiscArea * targets.length * 1.25,
+    `expected ~${Math.round(singleDiscArea * targets.length)} hole pixels for ${targets.length} copies, got ${actualHoles}`,
+  )
+})
+
+test('parallel line folds respect physical paper layers (4 layers in overlap, 2 layers outside)', () => {
+  const size = 128
+  // 第 1 折：x=64 保留右侧 x>=64；第 2 折：x=80 保留右侧 x>=80
+  // [80, 96] 处为 4 层纸（原 [64,80] 翻折过来 + 原 [0,64] 翻折过来）
+  // [96, 128) 处仅有 2 层纸（因为第 2 折反射到 x<64 的区域在第 1 折后已无纸层）
+  const fold = {
+    enabled: true,
+    folds: [
+      { kind: 'line', line: { x1: 64, y1: 0, x2: 64, y2: size - 1 }, side: -1 },
+      { kind: 'line', line: { x1: 80, y1: 0, x2: 80, y2: size - 1 }, side: -1 },
+    ],
+  }
+
+  // 4 层重叠区 (88, 64) -> 展开应为 4 处：88, 72, 40, 56
+  const targets4 = mapPointToFoldTargets(88, 64, size, size, fold)
+  assert.equal(targets4.length, 4)
+  assert.deepEqual(
+    targets4.map((p) => Math.round(p.x)).sort((a, b) => a - b),
+    [40, 56, 72, 88],
+  )
+
+  // 2 层区 (112, 64) -> 展开应仅为 2 处：112, 16（不会错误在 x=48 或 x=80 处多打孔）
+  const targets2 = mapPointToFoldTargets(112, 64, size, size, fold)
+  assert.equal(targets2.length, 2)
+  assert.deepEqual(
+    targets2.map((p) => Math.round(p.x)).sort((a, b) => a - b),
+    [16, 112],
+  )
+
+  const work = new Uint8Array(size * size).fill(255)
+  applyFoldSymmetryEdit(work, size, size, fold, 0, (fp) => {
+    drawDisc(fp, size, size, 112, 64, 5, 255)
+  })
+  assert.equal(work[64 * size + 112], 0)
+  assert.equal(work[64 * size + 16], 0)
+  assert.equal(work[64 * size + 48], 255)
+  assert.equal(work[64 * size + 80], 255)
+
+  // 路径跨越 4 层区与 2 层区时，mapPathToFoldTargets 不报错且只返回有效连续子段
+  const paths = mapPathToFoldTargets(
+    [
+      { x: 88, y: 64 },
+      { x: 92, y: 64 },
+      { x: 112, y: 64 },
+    ],
+    size,
+    size,
+    fold,
+  )
+  assert.ok(paths.length >= 2 && paths.length <= 4)
+  for (const seg of paths) {
+    assert.ok(seg.length >= 1)
+  }
 })
 
 test('stampPattern supports arbitrary rotation angles across all four traditional patterns', () => {
