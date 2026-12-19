@@ -57,6 +57,17 @@ interface Props {
   glassBackground?: boolean
   /** 展示页 3D 桌面切割垫在容器中的屏幕像素矩形；提供时画布全透明并把 2D 纸稿直接贴合到该垫子上 */
   surfaceRect?: { x: number; y: number; width: number; height: number } | null
+  /** 3D 桌面模式下的画布平移回调，返回更新后的切割垫屏幕投影矩形 */
+  onSurfacePan?: (
+    dx: number,
+    dy: number,
+  ) => { x: number; y: number; width: number; height: number } | null
+  /** 3D 桌面模式下的画布缩放回调（以光标位置为锚点），返回更新后的切割垫屏幕投影矩形 */
+  onSurfaceZoom?: (
+    factor: number,
+    cx: number,
+    cy: number,
+  ) => { x: number; y: number; width: number; height: number } | null
 }
 
 const DEFAULT_FOLD: FoldState = defaultFoldState()
@@ -177,6 +188,8 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     readOnly = false,
     glassBackground = false,
     surfaceRect = null,
+    onSurfacePan,
+    onSurfaceZoom,
   },
   ref,
 ) {
@@ -204,7 +217,11 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
   const stampDraftRef = useRef(stampDraft)
   const paperOffsetRef = useRef({ ox: 0, oy: 0 })
   const surfaceRectRef = useRef<{ x: number; y: number; width: number; height: number } | null>(surfaceRect)
+  const onSurfacePanRef = useRef(onSurfacePan)
+  const onSurfaceZoomRef = useRef(onSurfaceZoom)
   surfaceRectRef.current = surfaceRect
+  onSurfacePanRef.current = onSurfacePan
+  onSurfaceZoomRef.current = onSurfaceZoom
   toolRef.current = tool
   toolParamsRef.current = toolParams
   foldRef.current = fold
@@ -503,26 +520,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     ctx.translate(paperOx, paperOy)
     ctx.imageSmoothingEnabled = false
 
-    // 白色纸张底板：图形以外的纸面保持白色，并带柔和投影与纸面明暗，避免融入切割垫
-    ctx.save()
-    ctx.shadowColor = 'rgba(18, 12, 8, 0.34)'
-    ctx.shadowBlur = 14
-    ctx.shadowOffsetX = 0
-    ctx.shadowOffsetY = 5
-    ctx.fillStyle = '#f8f5ee'
-    ctx.fillRect(0, 0, buf.width, buf.height)
-    ctx.restore()
-    const sheetGrad = ctx.createLinearGradient(0, 0, buf.width, buf.height)
-    sheetGrad.addColorStop(0, 'rgba(255, 255, 255, 0.5)')
-    sheetGrad.addColorStop(0.55, 'rgba(255, 252, 246, 0.12)')
-    sheetGrad.addColorStop(1, 'rgba(206, 194, 176, 0.2)')
-    ctx.fillStyle = sheetGrad
-    ctx.fillRect(0, 0, buf.width, buf.height)
-    ctx.strokeStyle = 'rgba(110, 88, 64, 0.24)'
-    ctx.lineWidth = 1.2 / v.scale
-    ctx.strokeRect(0.5 / v.scale, 0.5 / v.scale, buf.width - 1 / v.scale, buf.height - 1 / v.scale)
-
-    // 彩色剪纸图形叠在白色纸张底板上，镂空处透出白色纸面
+    // 彩色剪纸图形直接铺在绿色切割垫上，镂空处透出下方切割垫
     ctx.save()
     ctx.beginPath()
     ctx.rect(0, 0, buf.width, buf.height)
@@ -557,7 +555,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
 
     // 轻盈的纸张裁切范围参考虚线框（随纸张整体同步移动）
     ctx.save()
-    ctx.strokeStyle = 'rgba(92, 74, 58, 0.34)'
+    ctx.strokeStyle = 'rgba(245, 250, 240, 0.32)'
     ctx.lineWidth = 1.15 / v.scale
     ctx.setLineDash([8 / v.scale, 6 / v.scale])
     ctx.strokeRect(0, 0, buf.width, buf.height)
@@ -776,11 +774,21 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     if (!el) return
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
-      const v = viewRef.current
       const rect = el.getBoundingClientRect()
       const cx = e.clientX - rect.left
       const cy = e.clientY - rect.top
-      const next = Math.min(MAX_SCALE, Math.max(MIN_SCALE, v.scale * (e.deltaY < 0 ? 1.1 : 1 / 1.1)))
+      const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1
+      if (surfaceRectRef.current && onSurfaceZoomRef.current) {
+        const nextRect = onSurfaceZoomRef.current(factor, cx, cy)
+        if (nextRect) {
+          surfaceRectRef.current = nextRect
+          fitView()
+          draw()
+        }
+        return
+      }
+      const v = viewRef.current
+      const next = Math.min(MAX_SCALE, Math.max(MIN_SCALE, v.scale * factor))
       const ratio = next / v.scale
       viewRef.current = {
         scale: next,
@@ -791,7 +799,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [draw])
+  }, [draw, fitView])
 
   const makeContext = (point: { x: number; y: number } | null): ToolContext | null => {
     const buf = bufferRef.current
@@ -1064,14 +1072,25 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       return
     }
     if (drag.mode === 'pan') {
+      const dx = e.clientX - drag.x
+      const dy = e.clientY - drag.y
+      drag.x = e.clientX
+      drag.y = e.clientY
+      if (surfaceRectRef.current && onSurfacePanRef.current) {
+        const nextRect = onSurfacePanRef.current(dx, dy)
+        if (nextRect) {
+          surfaceRectRef.current = nextRect
+          fitView()
+          draw()
+        }
+        return
+      }
       const v = viewRef.current
       viewRef.current = {
         ...v,
-        ox: v.ox + (e.clientX - drag.x),
-        oy: v.oy + (e.clientY - drag.y),
+        ox: v.ox + dx,
+        oy: v.oy + dy,
       }
-      drag.x = e.clientX
-      drag.y = e.clientY
       draw()
       return
     }
@@ -1245,6 +1264,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
+        onContextMenu={(e) => e.preventDefault()}
         className="h-full w-full cursor-crosshair touch-none"
       />
     </div>

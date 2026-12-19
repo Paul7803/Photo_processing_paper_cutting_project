@@ -203,6 +203,9 @@ export class StudioSceneEngine {
   private lampsBuildVersion = 0
   private galleryBuildVersion = 0
   private paperFocusActive = false
+  private paperPanX = 0
+  private paperPanZ = 0
+  private paperZoomDistance = 1.0
   private paperHiddenProps: THREE.Object3D[] = []
 
   // 相机平滑过渡与时间状态
@@ -476,7 +479,7 @@ export class StudioSceneEngine {
     for (const obj of this.paperHiddenProps) obj.visible = !enteringPaper
 
     if (enteringPaper) {
-      this.controls.minDistance = 0.28
+      this.controls.minDistance = 0.24
       const w = this.container.clientWidth || window.innerWidth || 1
       const h = this.container.clientHeight || window.innerHeight || 1
       const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))
@@ -485,6 +488,9 @@ export class StudioSceneEngine {
         (h * 0.78) / PAPER_MAT_DEPTH,
       )
       const distance = Math.max(0.42, h / (2 * tanHalf * pxPerMeter))
+      this.paperPanX = 0
+      this.paperPanZ = 0
+      this.paperZoomDistance = distance
       endTarget.copy(PAPER_MAT_CENTER)
       endPos.copy(PAPER_MAT_CENTER).add(new THREE.Vector3(0, distance, 0))
     } else {
@@ -523,12 +529,23 @@ export class StudioSceneEngine {
     }
   }
 
-  /** 把 3D 切割垫四角投影为画布容器内的屏幕像素矩形 */
-  private emitPaperSurfaceRect(): void {
-    if (!this.paperFocusActive) return
+  /** 同步应用桌面剪纸俯视相机的平移与缩放状态 */
+  private applyPaperCameraTransform(): void {
+    const tx = PAPER_MAT_CENTER.x + this.paperPanX
+    const tz = PAPER_MAT_CENTER.z + this.paperPanZ
+    this.controls.target.set(tx, PAPER_MAT_CENTER.y, tz)
+    this.camera.position.set(tx, PAPER_MAT_CENTER.y + this.paperZoomDistance, tz)
+    this.camera.up.set(0, 0, -1)
+    this.camera.lookAt(tx, PAPER_MAT_CENTER.y, tz)
+    this.camera.updateMatrixWorld()
+  }
+
+  /** 计算 3D 切割垫四角在画布容器内的屏幕像素矩形 */
+  private computePaperSurfaceRect(): PaperSurfaceRect | null {
+    if (!this.paperFocusActive) return null
     const w = this.container.clientWidth
     const h = this.container.clientHeight
-    if (w <= 0 || h <= 0) return
+    if (w <= 0 || h <= 0) return null
     this.camera.updateMatrixWorld()
     const halfW = PAPER_MAT_WIDTH / 2
     const halfD = PAPER_MAT_DEPTH / 2
@@ -551,12 +568,54 @@ export class StudioSceneEngine {
       minY = Math.min(minY, p.y)
       maxY = Math.max(maxY, p.y)
     }
-    this.callbacks.onPaperSurfaceChange?.({
+    return {
       x: ((minX + 1) / 2) * w,
       y: ((1 - maxY) / 2) * h,
       width: ((maxX - minX) / 2) * w,
       height: ((maxY - minY) / 2) * h,
-    })
+    }
+  }
+
+  /** 把 3D 切割垫四角投影为画布容器内的屏幕像素矩形并通知上层 */
+  private emitPaperSurfaceRect(): void {
+    const rect = this.computePaperSurfaceRect()
+    if (rect) this.callbacks.onPaperSurfaceChange?.(rect)
+  }
+
+  /** 桌面剪纸模式：同步平移 3D 俯视相机，并返回更新后的切割垫屏幕投影矩形（零延迟对齐 2D 纸稿） */
+  panPaperView(deltaScreenX: number, deltaScreenY: number): PaperSurfaceRect | null {
+    if (!this.paperFocusActive || this.camLerp) return null
+    const h = Math.max(this.container.clientHeight, 1)
+    const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))
+    const metersPerPx = (2 * this.paperZoomDistance * tanHalf) / h
+    this.paperPanX = THREE.MathUtils.clamp(this.paperPanX - deltaScreenX * metersPerPx, -1.1, 1.1)
+    this.paperPanZ = THREE.MathUtils.clamp(this.paperPanZ - deltaScreenY * metersPerPx, -0.65, 0.65)
+    this.applyPaperCameraTransform()
+    return this.computePaperSurfaceRect()
+  }
+
+  /** 桌面剪纸模式：以鼠标屏幕坐标为锚点同步缩放 3D 俯视相机，并返回最新切割垫投影矩形 */
+  zoomPaperView(zoomFactor: number, screenX: number, screenY: number): PaperSurfaceRect | null {
+    if (!this.paperFocusActive || this.camLerp) return null
+    const w = Math.max(this.container.clientWidth, 1)
+    const h = Math.max(this.container.clientHeight, 1)
+    const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))
+
+    const oldDist = this.paperZoomDistance
+    const nextDist = THREE.MathUtils.clamp(oldDist / zoomFactor, 0.24, 2.2)
+    const oldMpp = (2 * oldDist * tanHalf) / h
+    const newMpp = (2 * nextDist * tanHalf) / h
+
+    const dxPx = screenX - w / 2
+    const dyPx = screenY - h / 2
+    const anchorX = PAPER_MAT_CENTER.x + this.paperPanX + dxPx * oldMpp
+    const anchorZ = PAPER_MAT_CENTER.z + this.paperPanZ + dyPx * oldMpp
+
+    this.paperZoomDistance = nextDist
+    this.paperPanX = THREE.MathUtils.clamp(anchorX - PAPER_MAT_CENTER.x - dxPx * newMpp, -1.1, 1.1)
+    this.paperPanZ = THREE.MathUtils.clamp(anchorZ - PAPER_MAT_CENTER.z - dyPx * newMpp, -0.65, 0.65)
+    this.applyPaperCameraTransform()
+    return this.computePaperSurfaceRect()
   }
 
   /** 点击单件窗花展品时，镜头自动 Zoom In 聚焦至该作品正前方 */
@@ -2268,12 +2327,8 @@ export class StudioSceneEngine {
     }
 
     if (this.paperFocusActive && !this.camLerp) {
-      // 强制锁定为正上方垂直俯视并居中对准切割垫，确保从任何位置切入都完全标正
-      this.controls.target.copy(PAPER_MAT_CENTER)
-      this.camera.position.x = PAPER_MAT_CENTER.x
-      this.camera.position.z = PAPER_MAT_CENTER.z
-      this.camera.up.set(0, 0, -1)
-      this.camera.lookAt(PAPER_MAT_CENTER)
+      // 保持正上方垂直俯视，但允许在桌面范围内自由平移与缩放
+      this.applyPaperCameraTransform()
     }
 
     if (paperLerpDone) this.emitPaperSurfaceRect()

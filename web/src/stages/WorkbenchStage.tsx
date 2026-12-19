@@ -63,10 +63,21 @@ function ParamField({
 export function WorkbenchStage({
   onExit,
   surfaceRect = null,
+  onSurfacePan,
+  onSurfaceZoom,
 }: {
   onExit?: () => void
   /** 展示页 3D 切割垫投影到画布容器中的屏幕矩形 */
   surfaceRect?: { x: number; y: number; width: number; height: number } | null
+  onSurfacePan?: (
+    dx: number,
+    dy: number,
+  ) => { x: number; y: number; width: number; height: number } | null
+  onSurfaceZoom?: (
+    factor: number,
+    cx: number,
+    cy: number,
+  ) => { x: number; y: number; width: number; height: number } | null
 } = {}) {
   const { project, busy, update, commit, undo, redo, pushOp, setBusy, setError, setStep } = useProject()
   const canvasRef = useRef<MaskCanvasHandle>(null)
@@ -446,6 +457,8 @@ export function WorkbenchStage({
             ref={canvasRef}
             glassBackground={false}
             surfaceRect={surfaceRect}
+            onSurfacePan={onSurfacePan}
+            onSurfaceZoom={onSurfaceZoom}
             layers={project.layers}
             activeLayerId={project.activeLayerId}
             tool={tool}

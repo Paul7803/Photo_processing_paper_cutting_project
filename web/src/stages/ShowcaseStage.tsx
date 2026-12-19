@@ -349,6 +349,16 @@ export function ShowcaseStage({ active = true }: { active?: boolean }) {
       {!outside && paperMode && (
         <WorkbenchStage
           surfaceRect={paperSurface}
+          onSurfacePan={(dx, dy) => {
+            const next = engineRef.current?.panPaperView(dx, dy) ?? null
+            if (next) setPaperSurface(next)
+            return next
+          }}
+          onSurfaceZoom={(factor, cx, cy) => {
+            const next = engineRef.current?.zoomPaperView(factor, cx, cy) ?? null
+            if (next) setPaperSurface(next)
+            return next
+          }}
           onExit={() => handleSelectZone('overview')}
         />
       )}
