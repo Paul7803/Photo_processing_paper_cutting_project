@@ -1,13 +1,29 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { api } from './api/client'
 import { Stepper } from './components/Stepper'
 import { parseProjectJson } from './lib/projectFile'
-import { ExportStage } from './stages/ExportStage'
 import { InputStage } from './stages/InputStage'
-import { ShowcaseStage } from './stages/ShowcaseStage'
 import { useShowcaseStore } from './showcase/store/useShowcaseStore'
 import { useProject } from './store/useProject'
 import type { HealthResponse } from './types/project'
+
+const ShowcaseStage = lazy(() =>
+  import('./stages/ShowcaseStage').then((m) => ({ default: m.ShowcaseStage })),
+)
+const ExportStage = lazy(() =>
+  import('./stages/ExportStage').then((m) => ({ default: m.ExportStage })),
+)
+
+function StageFallback({ label }: { label: string }) {
+  return (
+    <div className="flex h-full w-full items-center justify-center bg-[#140f0c] text-xs tracking-wider text-[#d6c2ac]">
+      <div className="flex items-center gap-2.5 rounded-full border border-[#ffe0c0]/15 bg-[#1b1410]/90 px-4 py-2 shadow-[0_10px_28px_rgba(0,0,0,0.45)]">
+        <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-[#f5b95b]/30 border-t-[#f5b95b]" />
+        <span>{label}</span>
+      </div>
+    </div>
+  )
+}
 
 export default function App() {
   const step = useProject((s) => s.step)
@@ -139,10 +155,16 @@ export default function App() {
         {step === 'input' && <InputStage />}
         {showcaseMounted && (
           <div className={step === 'showcase' ? 'h-full w-full' : 'hidden'}>
-            <ShowcaseStage active={step === 'showcase'} />
+            <Suspense fallback={<StageFallback label="正在加载 3D 剪纸工作室…" />}>
+              <ShowcaseStage active={step === 'showcase'} />
+            </Suspense>
           </div>
         )}
-        {step === 'export' && <ExportStage />}
+        {step === 'export' && (
+          <Suspense fallback={<StageFallback label="正在加载导出模块…" />}>
+            <ExportStage />
+          </Suspense>
+        )}
       </main>
 
       <footer className="border-t border-[#ffe0c0]/10 bg-[#150f0c] px-4 py-1.5 text-[11px] text-[#9b8977]">

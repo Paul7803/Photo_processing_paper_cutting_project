@@ -12,10 +12,12 @@ import {
   drawPolyline,
   fillPolygon,
   foldStartAngleRad,
+  foldTransformsAtPoint,
   isPointInFoldRegion,
   lineFoldClipPolygon,
   lineFoldNormal,
   mapPathToFoldTargets,
+  mapPointToFoldTargets,
   normalizeAngleDeg,
   normalizeFoldN,
   punchHole,
@@ -91,7 +93,7 @@ export interface Tool {
   onPointerCancel?: (ctx: ToolContext) => void
   /** 一次性动作（旋转/折叠/展开等），由参数面板的"应用"按钮或工具栏动作触发；返回 false 表示条件未满足。 */
   onApply?: (ctx: ToolContext) => boolean | void
-  /** 可选：在掩码坐标系上绘制实时交互预览（折痕参考线、裁剪路径、连接桥预览等）。 */
+  /** 可选：在掩码坐标系上绘制实时交互预览（折痕参考线、裁剪路径、连接桥、光标尺寸预览等）。 */
   renderOverlay?: (
     ctx: CanvasRenderingContext2D,
     width: number,
@@ -99,6 +101,7 @@ export interface Tool {
     params: Record<string, unknown>,
     viewScale: number,
     fold: FoldState,
+    hoverPoint?: MaskPoint | null,
   ) => void
 }
 
@@ -198,6 +201,107 @@ function holeEditToFootprint(holeEdit: (mask: Uint8Array) => void): (footprint: 
       fp[i] = fp[i] === 0 ? 255 : 0
     }
   }
+}
+
+/** 按与 punchHole 完全一致的几何参数构建挖洞形状轮廓路径（圆 / 方 / 水滴 / 月牙）。 */
+function tracePunchShapePath(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  shape: PunchShape,
+  size: number,
+): void {
+  const r = Math.max(4, size) / 2
+  ctx.beginPath()
+  if (shape === 'circle') {
+    ctx.arc(cx, cy, r, 0, Math.PI * 2)
+    return
+  }
+  if (shape === 'square') {
+    ctx.rect(cx - r, cy - r, r * 2, r * 2)
+    return
+  }
+  if (shape === 'drop') {
+    const steps = 20
+    ctx.moveTo(cx, cy - r)
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps
+      const halfW = 1.45 * Math.pow(t, 1.2) * Math.sqrt(Math.max(0, 1 - t * t)) * r
+      ctx.lineTo(cx + halfW, cy + (2 * t - 1) * r)
+    }
+    for (let i = steps - 1; i >= 1; i--) {
+      const t = i / steps
+      const halfW = 1.45 * Math.pow(t, 1.2) * Math.sqrt(Math.max(0, 1 - t * t)) * r
+      ctx.lineTo(cx - halfW, cy + (2 * t - 1) * r)
+    }
+    ctx.closePath()
+    return
+  }
+  // crescent 月牙：外圆 (cx, cy, r) 减去内圆 (cx + 0.42r, cy - 0.08r, 0.82r) 的精确交弧
+  const ox = 0.42 * r
+  const oy = -0.08 * r
+  const rIn = 0.82 * r
+  const d = Math.hypot(ox, oy)
+  const baseAngle = Math.atan2(oy, ox)
+  const cosOut = Math.max(-1, Math.min(1, (r * r + d * d - rIn * rIn) / (2 * r * d)))
+  const deltaOut = Math.acos(cosOut)
+  const p1x = cx + r * Math.cos(baseAngle + deltaOut)
+  const p1y = cy + r * Math.sin(baseAngle + deltaOut)
+  const p2x = cx + r * Math.cos(baseAngle - deltaOut)
+  const p2y = cy + r * Math.sin(baseAngle - deltaOut)
+  const inCx = cx + ox
+  const inCy = cy + oy
+  const inA1 = Math.atan2(p1y - inCy, p1x - inCx)
+  const inA2 = Math.atan2(p2y - inCy, p2x - inCx)
+  ctx.arc(cx, cy, r, baseAngle + deltaOut, baseAngle + Math.PI * 2 - deltaOut, false)
+  ctx.arc(inCx, inCy, rIn, inA2, inA1, true)
+  ctx.closePath()
+}
+
+/** 绘制画笔 / 橡皮的实时半径圆环预览（折叠态下同步绘制全部物理对称落点）。 */
+function drawBrushCursorPreview(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  radius: number,
+  viewScale: number,
+  fold: FoldState,
+  hoverPoint: MaskPoint | null | undefined,
+  mode: 'brush' | 'erase',
+): void {
+  if (!hoverPoint) return
+  if (fold.enabled && !isPointInFoldRegion(hoverPoint.x, hoverPoint.y, width, height, fold)) return
+  const targets = fold.enabled
+    ? mapPointToFoldTargets(hoverPoint.x, hoverPoint.y, width, height, fold)
+    : [hoverPoint]
+
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(0, 0, width, height)
+  ctx.clip()
+
+  for (let i = 0; i < targets.length; i++) {
+    const p = targets[i]
+    const primary = i === 0
+    ctx.save()
+    ctx.globalAlpha = primary ? 0.95 : 0.45
+    ctx.beginPath()
+    ctx.arc(p.x, p.y, radius, 0, Math.PI * 2)
+    ctx.fillStyle = mode === 'brush' ? 'rgba(200, 16, 46, 0.16)' : 'rgba(18, 46, 36, 0.24)'
+    ctx.fill()
+
+    // 深色外描边 + 亮色内描边，红纸与绿垫上均清晰可见
+    ctx.setLineDash(mode === 'erase' ? [5 / viewScale, 4 / viewScale] : [])
+    ctx.strokeStyle = 'rgba(16, 12, 10, 0.85)'
+    ctx.lineWidth = (primary ? 3.2 : 2.4) / viewScale
+    ctx.stroke()
+
+    ctx.strokeStyle = mode === 'brush' ? '#fff4d6' : '#ffd859'
+    ctx.lineWidth = (primary ? 1.5 : 1.15) / viewScale
+    ctx.stroke()
+    ctx.restore()
+  }
+  ctx.restore()
 }
 
 /** 绘制高对比度选点大头针标记（深色外环 + 亮金填充 + 中心圆点），在红纸与绿垫上均清晰可见。 */
@@ -725,6 +829,40 @@ export const TOOLS: Tool[] = [
       ctx.commit()
       ctx.log(`挖洞（${shape}）`, { shape, size, x: Math.round(px), y: Math.round(py) })
     },
+    renderOverlay: (ctx, width, height, params, viewScale, fold, hoverPoint) => {
+      if (!hoverPoint) return
+      if (fold.enabled && !isPointInFoldRegion(hoverPoint.x, hoverPoint.y, width, height, fold)) return
+      const shape = strParam(params, 'shape', 'circle') as PunchShape
+      const size = Math.max(4, numParam(params, 'size', 24))
+      const transforms = fold.enabled
+        ? foldTransformsAtPoint(hoverPoint.x, hoverPoint.y, width, height, fold)
+        : [{ m00: 1, m01: 0, m10: 0, m11: 1, tx: 0, ty: 0 }]
+
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(0, 0, width, height)
+      ctx.clip()
+
+      for (let i = 0; i < transforms.length; i++) {
+        const t = transforms[i]
+        const primary = i === 0
+        ctx.save()
+        ctx.globalAlpha = primary ? 0.95 : 0.45
+        ctx.transform(t.m00, t.m10, t.m01, t.m11, t.tx, t.ty)
+        tracePunchShapePath(ctx, hoverPoint.x, hoverPoint.y, shape, size)
+        ctx.fillStyle = 'rgba(18, 46, 36, 0.24)'
+        ctx.fill()
+        ctx.setLineDash([5 / viewScale, 4 / viewScale])
+        ctx.strokeStyle = 'rgba(16, 12, 10, 0.85)'
+        ctx.lineWidth = (primary ? 3.2 : 2.4) / viewScale
+        ctx.stroke()
+        ctx.strokeStyle = '#ffd859'
+        ctx.lineWidth = (primary ? 1.5 : 1.15) / viewScale
+        ctx.stroke()
+        ctx.restore()
+      }
+      ctx.restore()
+    },
   },
   {
     id: 'cut.brush',
@@ -784,6 +922,10 @@ export const TOOLS: Tool[] = [
       ctx.commit()
       ctx.log('补纸画笔', { radius })
     },
+    renderOverlay: (ctx, width, height, params, viewScale, fold, hoverPoint) => {
+      const radius = Math.max(1, numParam(params, 'radius', 8))
+      drawBrushCursorPreview(ctx, width, height, radius, viewScale, fold, hoverPoint, 'brush')
+    },
   },
   {
     id: 'cut.erase',
@@ -842,6 +984,10 @@ export const TOOLS: Tool[] = [
       lastBrushPoint = null
       ctx.commit()
       ctx.log('擦除镂空', { radius })
+    },
+    renderOverlay: (ctx, width, height, params, viewScale, fold, hoverPoint) => {
+      const radius = Math.max(1, numParam(params, 'radius', 8))
+      drawBrushCursorPreview(ctx, width, height, radius, viewScale, fold, hoverPoint, 'erase')
     },
   },
   {

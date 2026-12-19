@@ -28,6 +28,7 @@ import {
   renderLanternPanelCanvas,
 } from '../graphics/LampCompositor'
 import { buildLanternMesh, createLampFrameMaterials } from '../graphics/LanternMeshBuilder'
+import { maskFromDataUrl, maskToImageData } from '../../lib/mask'
 import { renderPaperCutMotifDataUrl } from '../graphics/PaperCutPresets'
 import {
   createCorkTextures,
@@ -134,6 +135,8 @@ const WIN_CX = (WIN_X0 + WIN_X1) / 2
 const WIN_CY = (WIN_Y0 + WIN_Y1) / 2
 const FRIEZE_WIDTH = 5.6
 const PAPER_MAT_CENTER = new THREE.Vector3(-0.6, TABLE_Y + 0.003, -0.23)
+const PAPER_MAT_LOCAL_X = 0.02
+const PAPER_MAT_LOCAL_Z = 0.12
 const PAPER_MAT_WIDTH = 0.88
 const PAPER_MAT_DEPTH = 0.44
 
@@ -206,6 +209,12 @@ export class StudioSceneEngine {
   private paperPanX = 0
   private paperPanZ = 0
   private paperZoomDistance = 1.0
+  private paperNeedsRender = true
+  private activeCutMesh: THREE.Mesh | null = null
+  private activeCutMat: THREE.MeshStandardMaterial | null = null
+  private defaultActiveCutTex: THREE.Texture | null = null
+  private customActiveCutTex: THREE.CanvasTexture | null = null
+  private activeCutSyncSeq = 0
   private paperHiddenProps: THREE.Object3D[] = []
 
   // 相机平滑过渡与时间状态
@@ -249,6 +258,8 @@ export class StudioSceneEngine {
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight)
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = THREE.PCFShadowMap
+    this.renderer.shadowMap.autoUpdate = false
+    this.renderer.shadowMap.needsUpdate = true
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 1.12
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
@@ -477,17 +488,12 @@ export class StudioSceneEngine {
     this.controls.enableRotate = !enteringPaper
     this.placedLampsGroup.visible = !enteringPaper
     for (const obj of this.paperHiddenProps) obj.visible = !enteringPaper
+    this.renderer.shadowMap.needsUpdate = true
 
     if (enteringPaper) {
+      this.paperNeedsRender = true
       this.controls.minDistance = 0.24
-      const w = this.container.clientWidth || window.innerWidth || 1
-      const h = this.container.clientHeight || window.innerHeight || 1
-      const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))
-      const pxPerMeter = Math.min(
-        (w * 0.8) / PAPER_MAT_WIDTH,
-        (h * 0.78) / PAPER_MAT_DEPTH,
-      )
-      const distance = Math.max(0.42, h / (2 * tanHalf * pxPerMeter))
+      const distance = this.computeDefaultPaperDistance()
       this.paperPanX = 0
       this.paperPanZ = 0
       this.paperZoomDistance = distance
@@ -582,7 +588,82 @@ export class StudioSceneEngine {
     if (rect) this.callbacks.onPaperSurfaceChange?.(rect)
   }
 
-  /** 桌面剪纸模式：同步平移 3D 俯视相机，并返回更新后的切割垫屏幕投影矩形（零延迟对齐 2D 纸稿） */
+  private computeDefaultPaperDistance(): number {
+    const w = this.container.clientWidth || window.innerWidth || 1
+    const h = this.container.clientHeight || window.innerHeight || 1
+    const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))
+    const pxPerMeter = Math.min(
+      (w * 0.8) / PAPER_MAT_WIDTH,
+      (h * 0.78) / PAPER_MAT_DEPTH,
+    )
+    return Math.max(0.42, h / (2 * tanHalf * pxPerMeter))
+  }
+
+  /** 桌面剪纸模式：将 3D 俯视相机一键复位居中并恢复默认缩放，返回最新切割垫投影矩形 */
+  resetPaperView(): PaperSurfaceRect | null {
+    if (!this.paperFocusActive || this.camLerp) return null
+    this.paperPanX = 0
+    this.paperPanZ = 0
+    this.paperZoomDistance = this.computeDefaultPaperDistance()
+    this.applyPaperCameraTransform()
+    this.renderer.render(this.scene, this.camera)
+    this.paperNeedsRender = false
+    return this.computePaperSurfaceRect()
+  }
+
+  /** 将用户当前编辑的活动剪纸图层同步到 3D 工作室桌面切割垫上（返回全景时所见即所得） */
+  async syncActivePaper(
+    layer: { maskDataUrl: string; paperColor: string; offsetX?: number; offsetY?: number } | null,
+  ): Promise<void> {
+    const seq = ++this.activeCutSyncSeq
+    if (!this.activeCutMat || !this.activeCutMesh) return
+
+    const paperSpan = PAPER_MAT_DEPTH / 1.24
+    if (!layer || !layer.maskDataUrl) {
+      if (this.defaultActiveCutTex) {
+        this.activeCutMat.map = this.defaultActiveCutTex
+        this.activeCutMat.needsUpdate = true
+      }
+      this.activeCutMesh.position.set(PAPER_MAT_LOCAL_X, TABLE_Y + 0.008, PAPER_MAT_LOCAL_Z)
+      return
+    }
+
+    try {
+      const buf = await maskFromDataUrl(layer.maskDataUrl, 512)
+      if (this.disposed || seq !== this.activeCutSyncSeq || !this.activeCutMat || !this.activeCutMesh) {
+        return
+      }
+      const canvas = document.createElement('canvas')
+      canvas.width = buf.width
+      canvas.height = buf.height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      ctx.putImageData(maskToImageData(buf, layer.paperColor), 0, 0)
+
+      const nextTex = new THREE.CanvasTexture(canvas)
+      nextTex.colorSpace = THREE.SRGBColorSpace
+      nextTex.anisotropy = 4
+      nextTex.needsUpdate = true
+
+      const prevCustom = this.customActiveCutTex
+      this.customActiveCutTex = nextTex
+      this.activeCutMat.map = nextTex
+      this.activeCutMat.needsUpdate = true
+      prevCustom?.dispose()
+
+      const ox = ((layer.offsetX ?? 0) / 1024) * paperSpan
+      const oy = ((layer.offsetY ?? 0) / 1024) * paperSpan
+      this.activeCutMesh.position.set(
+        THREE.MathUtils.clamp(PAPER_MAT_LOCAL_X + ox, PAPER_MAT_LOCAL_X - 0.24, PAPER_MAT_LOCAL_X + 0.24),
+        TABLE_Y + 0.008,
+        THREE.MathUtils.clamp(PAPER_MAT_LOCAL_Z + oy, PAPER_MAT_LOCAL_Z - 0.1, PAPER_MAT_LOCAL_Z + 0.1),
+      )
+    } catch {
+      // 解码失败时静默保留现有贴图
+    }
+  }
+
+  /** 桌面剪纸模式：同步平移 3D 俯视相机并立即渲染一帧，返回更新后的切割垫屏幕投影矩形（与 2D 纸稿同帧零延迟对齐） */
   panPaperView(deltaScreenX: number, deltaScreenY: number): PaperSurfaceRect | null {
     if (!this.paperFocusActive || this.camLerp) return null
     const h = Math.max(this.container.clientHeight, 1)
@@ -591,10 +672,12 @@ export class StudioSceneEngine {
     this.paperPanX = THREE.MathUtils.clamp(this.paperPanX - deltaScreenX * metersPerPx, -1.1, 1.1)
     this.paperPanZ = THREE.MathUtils.clamp(this.paperPanZ - deltaScreenY * metersPerPx, -0.65, 0.65)
     this.applyPaperCameraTransform()
+    this.renderer.render(this.scene, this.camera)
+    this.paperNeedsRender = false
     return this.computePaperSurfaceRect()
   }
 
-  /** 桌面剪纸模式：以鼠标屏幕坐标为锚点同步缩放 3D 俯视相机，并返回最新切割垫投影矩形 */
+  /** 桌面剪纸模式：以鼠标屏幕坐标为锚点同步缩放 3D 俯视相机并立即渲染一帧，返回最新切割垫投影矩形 */
   zoomPaperView(zoomFactor: number, screenX: number, screenY: number): PaperSurfaceRect | null {
     if (!this.paperFocusActive || this.camLerp) return null
     const w = Math.max(this.container.clientWidth, 1)
@@ -615,6 +698,8 @@ export class StudioSceneEngine {
     this.paperPanX = THREE.MathUtils.clamp(anchorX - PAPER_MAT_CENTER.x - dxPx * newMpp, -1.1, 1.1)
     this.paperPanZ = THREE.MathUtils.clamp(anchorZ - PAPER_MAT_CENTER.z - dyPx * newMpp, -0.65, 0.65)
     this.applyPaperCameraTransform()
+    this.renderer.render(this.scene, this.camera)
+    this.paperNeedsRender = false
     return this.computePaperSurfaceRect()
   }
 
@@ -651,6 +736,10 @@ export class StudioSceneEngine {
     this.lastSnapshot = evaluateStudioLighting(this.currentMinutes, this.timeEnabled)
     if (this.sunLight && this.courtyard) {
       this.applyLightingSnapshot(this.lastSnapshot)
+      if (this.paperFocusActive) {
+        this.renderer.shadowMap.needsUpdate = true
+        this.paperNeedsRender = true
+      }
     }
   }
 
@@ -836,6 +925,7 @@ export class StudioSceneEngine {
       })
     })
     if (this.sunLight) this.sunLight.shadow.needsUpdate = true
+    this.renderer.shadowMap.needsUpdate = true
   }
 
   /** 同步窗花剪纸展览墙（每件剪纸的框体严格随原图长宽比自适应调整，并支持点击单幅特写修改） */
@@ -865,6 +955,7 @@ export class StudioSceneEngine {
     this.layoutExhibitionBoard(-1.18, board1Items)
     this.layoutExhibitionBoard(0.92, board2Items)
     if (this.sunLight) this.sunLight.shadow.needsUpdate = true
+    this.renderer.shadowMap.needsUpdate = true
   }
 
   /** 同步「剪纸动起来」展板（自适应排版展示 GIF 动图，并在 3D 中实时逐帧更新） */
@@ -1445,19 +1536,24 @@ export class StudioSceneEngine {
     activeCutImg.onload = () => {
       activeCutTex.needsUpdate = true
     }
+    this.defaultActiveCutTex = activeCutTex
+    const activeCutMat = new THREE.MeshStandardMaterial({
+      map: activeCutTex,
+      transparent: true,
+      alphaTest: 0.14,
+      roughness: 0.78,
+      side: THREE.DoubleSide,
+    })
+    this.activeCutMat = activeCutMat
+    const paperSpan = PAPER_MAT_DEPTH / 1.24
     const activeCut = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.25, 0.25),
-      new THREE.MeshStandardMaterial({
-        map: activeCutTex,
-        transparent: true,
-        alphaTest: 0.14,
-        roughness: 0.78,
-        side: THREE.DoubleSide,
-      }),
+      new THREE.PlaneGeometry(paperSpan, paperSpan),
+      activeCutMat,
     )
     activeCut.rotation.x = -Math.PI / 2
-    activeCut.position.set(0.0, TABLE_Y + 0.008, 0.12)
+    activeCut.position.set(PAPER_MAT_LOCAL_X, TABLE_Y + 0.008, PAPER_MAT_LOCAL_Z)
     activeCut.userData.hotspot = 'paper'
+    this.activeCutMesh = activeCut
     this.workbenchGroup.add(activeCut)
     this.paperHiddenProps.push(activeCut)
 
@@ -2129,6 +2225,7 @@ export class StudioSceneEngine {
     }
 
     this.renderer.toneMappingExposure = s.exposure
+    this.renderer.shadowMap.needsUpdate = true
   }
 
   /* ==========================================================================
@@ -2226,7 +2323,10 @@ export class StudioSceneEngine {
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
     this.renderer.setSize(w, h)
-    if (this.paperFocusActive && !this.camLerp) this.emitPaperSurfaceRect()
+    if (this.paperFocusActive && !this.camLerp) {
+      this.paperNeedsRender = true
+      this.emitPaperSurfaceRect()
+    }
   }
 
   private autoSyncAccum = 0
@@ -2247,6 +2347,10 @@ export class StudioSceneEngine {
       this.currentMinutes = (this.currentMinutes + dt * this.minutesPerSecond) % 1440
       this.lastSnapshot = evaluateStudioLighting(this.currentMinutes, true)
       this.applyLightingSnapshot(this.lastSnapshot)
+      if (this.paperFocusActive) {
+        this.renderer.shadowMap.needsUpdate = true
+        this.paperNeedsRender = true
+      }
 
       this.autoSyncAccum += dt
       if (this.autoSyncAccum >= 0.15) {
@@ -2255,10 +2359,21 @@ export class StudioSceneEngine {
       }
     }
 
+    // 桌面剪纸静态俯视快速通道：庭院、光尘与墙面展板均不可见，冻结阴影贴图并按需单通道渲染，大幅降低 GPU/CPU 占用
+    if (this.paperFocusActive && !this.camLerp) {
+      if (this.paperNeedsRender) {
+        this.applyPaperCameraTransform()
+        this.renderer.render(this.scene, this.camera)
+        this.paperNeedsRender = false
+      }
+      return
+    }
+
     const courtyard = this.courtyard
     if (!courtyard) return
     courtyard.update(dt, t, this.camera)
     if (courtyard.active) {
+      this.renderer.shadowMap.needsUpdate = true
       courtyard.render(this.renderer, this.camera, this.scene)
       return
     }
@@ -2287,6 +2402,8 @@ export class StudioSceneEngine {
             this.camera.up.set(0, 0, -1)
             this.camera.lookAt(PAPER_MAT_CENTER)
             this.syncControlsOrbitAxis()
+            this.renderer.shadowMap.needsUpdate = true
+            this.paperNeedsRender = true
             paperLerpDone = true
           } else {
             this.camera.up.set(0, 1, 0)
@@ -2378,6 +2495,10 @@ export class StudioSceneEngine {
     this.dustGeo?.dispose()
     this.dustMat?.map?.dispose()
     this.dustMat?.dispose()
+    this.customActiveCutTex?.dispose()
+    this.customActiveCutTex = null
+    this.defaultActiveCutTex?.dispose()
+    this.defaultActiveCutTex = null
     this.courtyard?.dispose()
     this.courtyard = null
     this.sunLight?.shadow.dispose()

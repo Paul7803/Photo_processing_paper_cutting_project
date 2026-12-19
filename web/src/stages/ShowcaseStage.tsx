@@ -26,6 +26,7 @@ import {
 } from '../showcase/export/HtmlExporter'
 import { useShowcaseStore } from '../showcase/store/useShowcaseStore'
 import type { StudioZone } from '../showcase/types'
+import { useActiveLayer } from '../store/useProject'
 
 export function ShowcaseStage({ active = true }: { active?: boolean }) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -54,6 +55,7 @@ export function ShowcaseStage({ active = true }: { active?: boolean }) {
   const [webglError, setWebglError] = useState<string | null>(null)
   const [paperSurface, setPaperSurface] = useState<PaperSurfaceRect | null>(null)
 
+  const activeLayer = useActiveLayer()
   const activeZone = useShowcaseStore((s) => s.activeZone)
   const time = useShowcaseStore((s) => s.time)
   const lamps = useShowcaseStore((s) => s.lamps)
@@ -211,6 +213,27 @@ export function ShowcaseStage({ active = true }: { active?: boolean }) {
     engineRef.current?.syncAnimations(animations)
   }, [animations])
 
+  // 将当前编辑的活动剪纸图层同步到 3D 工作室桌面切割垫（返回全景所见即所得）
+  useEffect(() => {
+    if (!bootReady) return
+    void engineRef.current?.syncActivePaper(
+      activeLayer
+        ? {
+            maskDataUrl: activeLayer.maskDataUrl,
+            paperColor: activeLayer.paperColor,
+            offsetX: activeLayer.offsetX,
+            offsetY: activeLayer.offsetY,
+          }
+        : null,
+    )
+  }, [
+    bootReady,
+    activeLayer?.maskDataUrl,
+    activeLayer?.paperColor,
+    activeLayer?.offsetX,
+    activeLayer?.offsetY,
+  ])
+
   const handleSelectZone = (zone: StudioZone) => {
     setEditor(null)
     if (zone !== 'paper') setPaperSurface(null)
@@ -349,16 +372,9 @@ export function ShowcaseStage({ active = true }: { active?: boolean }) {
       {!outside && paperMode && (
         <WorkbenchStage
           surfaceRect={paperSurface}
-          onSurfacePan={(dx, dy) => {
-            const next = engineRef.current?.panPaperView(dx, dy) ?? null
-            if (next) setPaperSurface(next)
-            return next
-          }}
-          onSurfaceZoom={(factor, cx, cy) => {
-            const next = engineRef.current?.zoomPaperView(factor, cx, cy) ?? null
-            if (next) setPaperSurface(next)
-            return next
-          }}
+          onSurfacePan={(dx, dy) => engineRef.current?.panPaperView(dx, dy) ?? null}
+          onSurfaceZoom={(factor, cx, cy) => engineRef.current?.zoomPaperView(factor, cx, cy) ?? null}
+          onSurfaceReset={() => engineRef.current?.resetPaperView() ?? null}
           onExit={() => handleSelectZone('overview')}
         />
       )}

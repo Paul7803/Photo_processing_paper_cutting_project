@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Redo2, Scissors, Undo2 } from 'lucide-react'
+import { ArrowLeft, Maximize2, Redo2, Scissors, Undo2 } from 'lucide-react'
 import { api } from '../api/client'
 import { MaskCanvas, type MaskCanvasHandle } from '../canvas/MaskCanvas'
 import { foldActiveAnchor, type StampPattern } from '../canvas/maskOps'
@@ -65,6 +65,7 @@ export function WorkbenchStage({
   surfaceRect = null,
   onSurfacePan,
   onSurfaceZoom,
+  onSurfaceReset,
 }: {
   onExit?: () => void
   /** 展示页 3D 切割垫投影到画布容器中的屏幕矩形 */
@@ -78,6 +79,7 @@ export function WorkbenchStage({
     cx: number,
     cy: number,
   ) => { x: number; y: number; width: number; height: number } | null
+  onSurfaceReset?: () => { x: number; y: number; width: number; height: number } | null
 } = {}) {
   const { project, past, future, busy, update, commit, undo, redo, pushOp, setBusy, setError, setStep } = useProject()
   const canUndo = past.length > 0
@@ -236,6 +238,39 @@ export function WorkbenchStage({
     canvasRef.current?.commitStamp(stampDraft)
     setStampDraft(null)
   }
+
+  // 工作台全局快捷键：Ctrl/Cmd+Z 撤销，Ctrl/Cmd+Y 或 Ctrl/Cmd+Shift+Z 重做，0 复位视角
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLElement && e.target.matches('input:not([type=range]),textarea,select')) {
+        return
+      }
+      const mod = e.ctrlKey || e.metaKey
+      if (mod && !e.altKey) {
+        const key = e.key.toLowerCase()
+        if (key === 'z' && !e.shiftKey) {
+          e.preventDefault()
+          undo()
+          return
+        }
+        if (key === 'y' || (key === 'z' && e.shiftKey)) {
+          e.preventDefault()
+          redo()
+          return
+        }
+        if (key === '0') {
+          e.preventDefault()
+          canvasRef.current?.resetView()
+          return
+        }
+      } else if (!e.altKey && !e.shiftKey && e.key === '0') {
+        e.preventDefault()
+        canvasRef.current?.resetView()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [undo, redo])
 
   // 印章贴纸草稿状态下支持 Enter 确认盖章、Esc 取消
   useEffect(() => {
@@ -485,7 +520,7 @@ export function WorkbenchStage({
               onClick={undo}
               disabled={!canUndo}
               className="rounded bg-white/10 p-1.5 text-[#f2e9dc] hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-35"
-              title={canUndo ? '撤销' : '已回到初始状态'}
+              title={canUndo ? '撤销 (Ctrl+Z)' : '已回到初始状态'}
             >
               <Undo2 className="h-3.5 w-3.5" />
             </button>
@@ -493,9 +528,18 @@ export function WorkbenchStage({
               onClick={redo}
               disabled={!canRedo}
               className="rounded bg-white/10 p-1.5 text-[#f2e9dc] hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-35"
-              title={canRedo ? '重做' : '没有可重做的操作'}
+              title={canRedo ? '重做 (Ctrl+Y)' : '没有可重做的操作'}
             >
               <Redo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => canvasRef.current?.resetView()}
+              className="inline-flex items-center gap-1 rounded bg-white/10 px-2 py-1 text-[11px] text-[#f2e9dc] hover:bg-white/15"
+              title="将切割垫一键居中并恢复默认缩放 (快捷键 0)"
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span className="hidden sm:inline">重置视角</span>
             </button>
           </div>
         </div>
@@ -511,6 +555,7 @@ export function WorkbenchStage({
             surfaceRect={surfaceRect}
             onSurfacePan={onSurfacePan}
             onSurfaceZoom={onSurfaceZoom}
+            onSurfaceReset={onSurfaceReset}
             layers={project.layers}
             activeLayerId={project.activeLayerId}
             tool={tool}
@@ -547,7 +592,7 @@ export function WorkbenchStage({
         </div>
 
         <p className="pointer-events-none absolute bottom-1.5 left-1/2 z-20 hidden -translate-x-1/2 whitespace-nowrap rounded-full bg-[#18120f]/65 px-3 py-1 text-[11px] text-[#f0dfcb]/85 backdrop-blur-md sm:block">
-          滚轮缩放 · 左键使用当前工具 · 选中"平移视图"或按住中键/右键拖动可平移
+          滚轮缩放 · 左键使用当前工具 · 按住 Space 或中键/右键拖动平移 · Ctrl+Z 撤销 · 0 重置视角
         </p>
       </div>
 

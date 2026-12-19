@@ -36,6 +36,8 @@ export interface MaskCanvasHandle {
   resetTranslate: () => void
   /** 取消平移预览并恢复原状。 */
   cancelTranslate: () => void
+  /** 一键重置切割垫居中与默认缩放视角。 */
+  resetView: () => void
   redraw: () => void
 }
 
@@ -68,6 +70,8 @@ interface Props {
     cx: number,
     cy: number,
   ) => { x: number; y: number; width: number; height: number } | null
+  /** 3D 桌面模式下的视角一键复位回调，返回复位后的切割垫屏幕投影矩形 */
+  onSurfaceReset?: () => { x: number; y: number; width: number; height: number } | null
 }
 
 const DEFAULT_FOLD: FoldState = defaultFoldState()
@@ -190,6 +194,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     surfaceRect = null,
     onSurfacePan,
     onSurfaceZoom,
+    onSurfaceReset,
   },
   ref,
 ) {
@@ -219,9 +224,17 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
   const surfaceRectRef = useRef<{ x: number; y: number; width: number; height: number } | null>(surfaceRect)
   const onSurfacePanRef = useRef(onSurfacePan)
   const onSurfaceZoomRef = useRef(onSurfaceZoom)
-  surfaceRectRef.current = surfaceRect
+  const onSurfaceResetRef = useRef(onSurfaceReset)
+  const isNavigatingRef = useRef(false)
+  const navIdleTimerRef = useRef<number | null>(null)
+  const navRafRef = useRef<number | null>(null)
+  const hoverRafRef = useRef<number | null>(null)
+  const hoverPointRef = useRef<{ x: number; y: number } | null>(null)
+  const spacePressedRef = useRef(false)
+  const pendingNavRef = useRef({ dx: 0, dy: 0, zoomFactor: 1, zoomCx: 0, zoomCy: 0 })
   onSurfacePanRef.current = onSurfacePan
   onSurfaceZoomRef.current = onSurfaceZoom
+  onSurfaceResetRef.current = onSurfaceReset
   toolRef.current = tool
   toolParamsRef.current = toolParams
   foldRef.current = fold
@@ -490,7 +503,6 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     const preview = translatePreviewRef.current
     const cached = offscreenMetaRef.current
     const canReuseOffscreen =
-      preview !== null &&
       cached !== null &&
       cached.dataUrl === buf.dataUrl &&
       cached.color === color &&
@@ -527,6 +539,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     ctx.rect(0, 0, buf.width, buf.height)
     ctx.clip()
 
+    const navigating = isNavigatingRef.current
     if (currentFold.enabled && currentFold.folds.length > 0) {
       // 折叠态：锁定区域半透明显示，可编辑区域（多次折叠的交集）保持 100% 不透明
       ctx.save()
@@ -537,18 +550,18 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       ctx.save()
       applyFoldStackClip(ctx, buf.width, buf.height, currentFold)
       ctx.globalAlpha = 1
-      ctx.shadowColor = 'rgba(8, 22, 16, 0.44)'
-      ctx.shadowBlur = 10
+      ctx.shadowColor = navigating ? 'rgba(8, 22, 16, 0.28)' : 'rgba(8, 22, 16, 0.44)'
+      ctx.shadowBlur = navigating ? 0 : 10
       ctx.shadowOffsetX = 0
-      ctx.shadowOffsetY = 4
+      ctx.shadowOffsetY = navigating ? 3 : 4
       ctx.drawImage(off, 0, 0)
       ctx.restore()
     } else {
       ctx.save()
-      ctx.shadowColor = 'rgba(8, 22, 16, 0.44)'
-      ctx.shadowBlur = 10
+      ctx.shadowColor = navigating ? 'rgba(8, 22, 16, 0.28)' : 'rgba(8, 22, 16, 0.44)'
+      ctx.shadowBlur = navigating ? 0 : 10
       ctx.shadowOffsetX = 0
-      ctx.shadowOffsetY = 4
+      ctx.shadowOffsetY = navigating ? 3 : 4
       ctx.drawImage(off, 0, 0)
       ctx.restore()
     }
@@ -668,6 +681,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       toolParamsRef.current,
       v.scale,
       currentFold,
+      hoverPointRef.current,
     )
     ctx.restore()
   }, [color, getCuttingMatCanvas, getStampPreview, getWoodPattern, glassBackground])
@@ -750,11 +764,117 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
 
   // 展示页桌面切割垫投影矩形更新时，把 2D 虚拟垫子重新对齐到 3D 桌面垫子上
   useEffect(() => {
+    surfaceRectRef.current = surfaceRect
     if (!surfaceRect || !sizedRef.current) return
     fitView()
     fittedLayerRef.current = bufferRef.current?.layerId ?? '__empty__'
     draw()
   }, [surfaceRect, fitView, draw])
+
+  // 将高刷鼠标/触控板的平移与缩放事件合并到每帧一次 rAF，并让 3D 俯视相机与 2D 纸稿同帧渲染
+  const scheduleNavFlush = useCallback(() => {
+    isNavigatingRef.current = true
+    if (navIdleTimerRef.current !== null) {
+      window.clearTimeout(navIdleTimerRef.current)
+    }
+    navIdleTimerRef.current = window.setTimeout(() => {
+      navIdleTimerRef.current = null
+      isNavigatingRef.current = false
+      draw()
+    }, 120)
+
+    if (navRafRef.current !== null) return
+    navRafRef.current = window.requestAnimationFrame(() => {
+      navRafRef.current = null
+      const pending = pendingNavRef.current
+      const dx = pending.dx
+      const dy = pending.dy
+      const zoomFactor = pending.zoomFactor
+      const zoomCx = pending.zoomCx
+      const zoomCy = pending.zoomCy
+      pending.dx = 0
+      pending.dy = 0
+      pending.zoomFactor = 1
+
+      if (surfaceRectRef.current && (onSurfacePanRef.current || onSurfaceZoomRef.current)) {
+        let nextRect: { x: number; y: number; width: number; height: number } | null = null
+        if ((dx !== 0 || dy !== 0) && onSurfacePanRef.current) {
+          nextRect = onSurfacePanRef.current(dx, dy)
+        }
+        if (zoomFactor !== 1 && onSurfaceZoomRef.current) {
+          nextRect = onSurfaceZoomRef.current(zoomFactor, zoomCx, zoomCy) ?? nextRect
+        }
+        if (nextRect) {
+          surfaceRectRef.current = nextRect
+          fitView()
+          draw()
+        }
+        return
+      }
+
+      const v = viewRef.current
+      let nextScale = v.scale
+      let nextOx = v.ox + dx
+      let nextOy = v.oy + dy
+      if (zoomFactor !== 1) {
+        nextScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, v.scale * zoomFactor))
+        const ratio = nextScale / v.scale
+        nextOx = zoomCx - (zoomCx - nextOx) * ratio
+        nextOy = zoomCy - (zoomCy - nextOy) * ratio
+      }
+      viewRef.current = { scale: nextScale, ox: nextOx, oy: nextOy }
+      draw()
+    })
+  }, [draw, fitView])
+
+  const scheduleHoverDraw = useCallback(() => {
+    if (hoverRafRef.current !== null) return
+    hoverRafRef.current = window.requestAnimationFrame(() => {
+      hoverRafRef.current = null
+      draw()
+    })
+  }, [draw])
+
+  // 按住 Space 临时切换为抓手平移视角
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return
+      if (e.target instanceof HTMLElement && e.target.matches('input,textarea,select,button')) return
+      e.preventDefault()
+      if (!spacePressedRef.current) {
+        spacePressedRef.current = true
+        if (canvasRef.current && !dragRef.current) {
+          canvasRef.current.style.cursor = 'grab'
+        }
+      }
+    }
+    const releaseSpace = () => {
+      if (!spacePressedRef.current) return
+      spacePressedRef.current = false
+      if (canvasRef.current && !dragRef.current) {
+        canvasRef.current.style.cursor = ''
+      }
+    }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') releaseSpace()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', releaseSpace)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', releaseSpace)
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (navRafRef.current !== null) window.cancelAnimationFrame(navRafRef.current)
+      if (hoverRafRef.current !== null) window.cancelAnimationFrame(hoverRafRef.current)
+      if (navIdleTimerRef.current !== null) window.clearTimeout(navIdleTimerRef.current)
+    }
+  }, [])
 
   // 画布尺寸跟随容器
   useEffect(() => {
@@ -782,31 +902,15 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
       const rect = el.getBoundingClientRect()
-      const cx = e.clientX - rect.left
-      const cy = e.clientY - rect.top
-      const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1
-      if (surfaceRectRef.current && onSurfaceZoomRef.current) {
-        const nextRect = onSurfaceZoomRef.current(factor, cx, cy)
-        if (nextRect) {
-          surfaceRectRef.current = nextRect
-          fitView()
-          draw()
-        }
-        return
-      }
-      const v = viewRef.current
-      const next = Math.min(MAX_SCALE, Math.max(MIN_SCALE, v.scale * factor))
-      const ratio = next / v.scale
-      viewRef.current = {
-        scale: next,
-        ox: cx - (cx - v.ox) * ratio,
-        oy: cy - (cy - v.oy) * ratio,
-      }
-      draw()
+      const pending = pendingNavRef.current
+      pending.zoomFactor *= e.deltaY < 0 ? 1.1 : 1 / 1.1
+      pending.zoomCx = e.clientX - rect.left
+      pending.zoomCy = e.clientY - rect.top
+      scheduleNavFlush()
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [draw, fitView])
+  }, [scheduleNavFlush])
 
   const makeContext = (point: { x: number; y: number } | null): ToolContext | null => {
     const buf = bufferRef.current
@@ -906,7 +1010,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
   )
 
   const handlePointerDown = (e: React.PointerEvent) => {
-    const useTool = !readOnly && tool && tool.id !== 'view.pan' && e.button === 0
+    const useTool = !readOnly && !spacePressedRef.current && tool && tool.id !== 'view.pan' && e.button === 0
     if (useTool && tool.id === 'transform.translate') {
       const world = toWorldPoint(e)
       if (!world || !bufferRef.current) return
@@ -984,20 +1088,37 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     if (useTool) {
       dragRef.current = { mode: 'tool', x: e.clientX, y: e.clientY }
       const ctx = makeContext(toMaskPoint(e))
-      if (ctx) tool.onPointerDown?.(ctx)
+      if (ctx) {
+        offscreenMetaRef.current = null
+        tool.onPointerDown?.(ctx)
+      }
     } else {
       dragRef.current = { mode: 'pan', x: e.clientX, y: e.clientY }
+      if (canvasRef.current) canvasRef.current.style.cursor = 'grabbing'
     }
     e.currentTarget.setPointerCapture(e.pointerId)
   }
 
   const handlePointerMove = (e: React.PointerEvent) => {
     const drag = dragRef.current
+    const hasHoverPreview =
+      !readOnly && (tool?.id === 'cut.brush' || tool?.id === 'cut.erase' || tool?.id === 'cut.punch')
     if (!drag) {
       const canvas = canvasRef.current
       const buf = bufferRef.current
       const currentFold = foldRef.current
+      if (hasHoverPreview && buf) {
+        hoverPointRef.current = toMaskPoint(e)
+        scheduleHoverDraw()
+      } else if (hoverPointRef.current) {
+        hoverPointRef.current = null
+        scheduleHoverDraw()
+      }
       if (canvas) {
+        if (spacePressedRef.current || tool?.id === 'view.pan') {
+          canvas.style.cursor = 'grab'
+          return
+        }
         if (!readOnly && tool?.id === 'cut.stamp' && buf) {
           const pt = toMaskPoint(e)
           const existing = stampDraftRef.current
@@ -1083,27 +1204,24 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       const dy = e.clientY - drag.y
       drag.x = e.clientX
       drag.y = e.clientY
-      if (surfaceRectRef.current && onSurfacePanRef.current) {
-        const nextRect = onSurfacePanRef.current(dx, dy)
-        if (nextRect) {
-          surfaceRectRef.current = nextRect
-          fitView()
-          draw()
-        }
-        return
-      }
-      const v = viewRef.current
-      viewRef.current = {
-        ...v,
-        ox: v.ox + dx,
-        oy: v.oy + dy,
-      }
-      draw()
+      pendingNavRef.current.dx += dx
+      pendingNavRef.current.dy += dy
+      scheduleNavFlush()
       return
     }
-    const ctx = makeContext(toMaskPoint(e))
+    const pt = toMaskPoint(e)
+    if (hasHoverPreview) hoverPointRef.current = pt
+    const ctx = makeContext(pt)
     if (ctx) {
+      offscreenMetaRef.current = null
       tool?.onPointerMove?.(ctx)
+      draw()
+    }
+  }
+
+  const handlePointerLeave = () => {
+    if (hoverPointRef.current) {
+      hoverPointRef.current = null
       draw()
     }
   }
@@ -1111,6 +1229,9 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
   const handlePointerUp = (e: React.PointerEvent) => {
     const drag = dragRef.current
     dragRef.current = null
+    if (canvasRef.current && drag?.mode === 'pan') {
+      canvasRef.current.style.cursor = spacePressedRef.current || tool?.id === 'view.pan' ? 'grab' : ''
+    }
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId)
     }
@@ -1123,7 +1244,10 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     }
     if (drag?.mode === 'tool') {
       const ctx = makeContext(toMaskPoint(e))
-      if (ctx) tool?.onPointerUp?.(ctx)
+      if (ctx) {
+        offscreenMetaRef.current = null
+        tool?.onPointerUp?.(ctx)
+      }
       draw()
     }
   }
@@ -1165,6 +1289,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
         if (!tool?.onApply) return false
         const ctx = makeContext(null)
         if (!ctx) return false
+        offscreenMetaRef.current = null
         const result = tool.onApply(ctx)
         draw()
         return result !== false
@@ -1248,10 +1373,23 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
         translatePreviewRef.current = null
         draw()
       },
+      resetView: () => {
+        if (surfaceRectRef.current && onSurfaceResetRef.current) {
+          const nextRect = onSurfaceResetRef.current()
+          if (nextRect) {
+            surfaceRectRef.current = nextRect
+            fitView()
+            draw()
+            return
+          }
+        }
+        fitView()
+        draw()
+      },
       redraw: draw,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [draw, tool, toolParams, commitPaperOffsetDelta, onCommit, onMaskChange, onOp],
+    [draw, fitView, tool, toolParams, commitPaperOffsetDelta, onCommit, onMaskChange, onOp],
   )
 
   return (
@@ -1271,6 +1409,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
+        onPointerLeave={handlePointerLeave}
         onContextMenu={(e) => e.preventDefault()}
         className="h-full w-full cursor-crosshair touch-none"
       />
