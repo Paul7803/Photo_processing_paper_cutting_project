@@ -6,6 +6,7 @@ import {
   PAPER_SHAPES,
   type PaperShapeId,
 } from '../canvas/paperShapes'
+import { DesignStudio, type StudioMode } from '../components/DesignStudio'
 import { MaskPreview } from '../components/MaskPreview'
 import { PhotoControls, PhotoMarkers } from '../components/PhotoControls'
 import { api } from '../api/client'
@@ -24,10 +25,12 @@ import {
   type TransformResponse,
 } from '../types/project'
 
-const KINDS: { id: SourceKind; label: string; hint: string }[] = [
+const KINDS: { id: SourceKind | StudioMode; label: string; hint: string }[] = [
   { id: 'photo', label: '照片', hint: '上传人像 / 动物 / 建筑等照片' },
   { id: 'text', label: '文字描述', hint: '一句话描述想要的图案' },
   { id: 'glyph', label: '汉字', hint: '姓名 / 福字 / 祝福语' },
+  { id: 'studio', label: '吉字工坊', hint: '福 / 囍 / 寿 / 喜 / 春' },
+  { id: 'gallery', label: '花样簿', hint: '主图 / 配饰 / 边框' },
   { id: 'scratch', label: '从零开始', hint: '选择圆形 / 折扇等基础纸型' },
 ]
 
@@ -99,7 +102,14 @@ export function InputStage() {
     result: TransformResponse
   } | null>(null)
   const current = preview?.image === imageUrl && preview.params === params ? preview.result : null
-  const setKind = (kind: SourceKind) => setInputDraft({ kind })
+  const [studio, setStudio] = useState<StudioMode | null>(null)
+  const setKind = (id: SourceKind | StudioMode) => {
+    if (id === 'studio' || id === 'gallery') setStudio(id)
+    else {
+      setStudio(null)
+      setInputDraft({ kind: id })
+    }
+  }
   const setPrompt = (prompt: string) => setInputDraft({ prompt })
   const setGlyph = (glyph: string) => setInputDraft({ glyph })
 
@@ -153,6 +163,20 @@ export function InputStage() {
     showcase.closeLampCreator()
     showcase.setActiveZone('paper')
     setStep('showcase')
+  }
+
+  const applyDesign = (name: string, maskDataUrl: string, artwork: import('../lib/motifs').Artwork) => {
+    setError(null)
+    if (useProject.getState().project.layers.length) commit()
+    update((p) => {
+      p.report = null
+      p.fold = defaultFoldState()
+      p.meta.source = { kind: 'design', value: name }
+    })
+    setLayers([{ layerId: 'layer_0', name, maskDataUrl, artwork, visible: true,
+      zDepth: 0, lightIntensity: 1, paperColor: '#b71e29' }])
+    pushOp({ tool: 'input.design', label: `图案设计（${name}）`, params: { name }, stubbed: false })
+    enterDesktop()
   }
 
   const confirmScratch = () => {
@@ -234,26 +258,31 @@ export function InputStage() {
     }
   }
 
+  const tabs = (
+    <div className="@container">
+      <div className="grid grid-cols-3 gap-2 @min-[540px]:grid-cols-6 @min-[900px]:flex">
+        {KINDS.map(k => (
+          <button
+            key={k.id}
+            aria-pressed={(studio ?? kind) === k.id}
+            title={k.hint}
+            onClick={() => setKind(k.id)}
+            className="rounded-md border border-white/10 bg-white/5 px-2 py-2 text-left text-[#a3968a] transition hover:bg-white/10 aria-pressed:border-[#c8102e] aria-pressed:bg-[#c8102e]/15 aria-pressed:text-[#ffd9d9] @min-[900px]:px-3"
+          >
+            <div className="text-sm">{k.label}</div>
+            <div className="hidden text-[11px] opacity-70 @min-[900px]:block">{k.hint}</div>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+  if (studio) return <DesignStudio mode={studio} tabs={tabs} onUse={applyDesign}
+    disabled={!!busy} onEdit={() => setStudio('studio')} />
+
   return (
     <div className="grid h-full grid-cols-[minmax(0,1fr)_306px] gap-4 overflow-auto p-4">
       <div className="flex min-w-0 flex-col gap-4">
-        <div className="flex flex-wrap gap-2">
-          {KINDS.map((k) => (
-            <button
-              key={k.id}
-              onClick={() => setKind(k.id)}
-              className={`rounded-md border px-3 py-2 text-left transition ${
-                kind === k.id
-                  ? 'border-[#c8102e] bg-[#c8102e]/15 text-[#ffd9d9]'
-                  : 'border-white/10 bg-white/5 text-[#a3968a] hover:bg-white/10'
-              }`}
-            >
-              <div className="text-sm">{k.label}</div>
-              <div className="text-[11px] opacity-70">{k.hint}</div>
-            </button>
-          ))}
-        </div>
-
+        {tabs}
         <Panel title={KINDS.find((k) => k.id === kind)!.label} className="flex flex-1 flex-col">
           {kind === 'photo' && (
             <div className="flex flex-1 flex-col gap-3">

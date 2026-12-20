@@ -42,6 +42,7 @@ export function createInputDraft(): InputDraft {
 }
 
 export interface Layer {
+  artwork?: import('../lib/motifs').Artwork
   layerId: string
   name: string
   zDepth: number
@@ -162,7 +163,7 @@ export interface Project {
     id: string
     name: string
     createdAt: number
-    source: { kind: SourceKind; value: string }
+    source: { kind: SourceKind | 'design'; value: string }
   }
   canvas: { width: number; height: number; pxPerMm: number }
   fold: FoldState

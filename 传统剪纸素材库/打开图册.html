@@ -1,0 +1,92 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>花样簿 · 传统剪纸素材库</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f2e9;color:#362c25;font:15px/1.6 system-ui,sans-serif}header,main{max-width:1500px;margin:auto;padding:24px 4%}header{display:flex;align-items:baseline;gap:20px;border-bottom:1px solid #d7cfbf}h1,h2{font-family:STSong,SimSun,serif;margin:0;color:#a7222c}h1{font-size:33px;letter-spacing:4px}h2{font-size:22px}main{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,35%);gap:32px}aside{position:sticky;top:16px;align-self:start;background:#fffdf7;padding:20px;border:1px solid #dfd5c6;border-radius:12px}button,input,select{font:inherit;color:inherit;border:1px solid #ded5c5;border-radius:6px;background:#fffdf9;padding:6px 10px;cursor:pointer}input[type=search]{width:100%;padding:10px 14px;cursor:text}button:hover,button[aria-pressed=true]{border-color:#ac2230;color:#ac2230;background:#ffebe7}nav,#recipes,.row{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(144px,1fr));gap:12px}.tile{padding:10px;background:#fffdf9;border:1px solid #e6dfd4;border-radius:8px}.tile button{display:block;width:100%;padding:4px;border:0;text-align:left}.tile img{width:100%;height:135px;object-fit:contain;display:block;margin-bottom:10px}.tile small{display:flex;justify-content:space-between;align-items:center;margin:4px}small,p,header span{color:#75685b;font-size:13px}a{color:#a7222c;text-decoration:underline;text-underline-offset:3px}label{display:flex;align-items:center;gap:10px;margin-top:8px}select,input[type=range]{flex:1;min-width:0;accent-color:#a7222c}#preview{position:relative;margin:12px auto;width:min(100%,36vh);aspect-ratio:1}#preview img{position:absolute;object-fit:contain}#count{margin:12px 0}#save{width:100%;background:#a7222c;color:white;border:none;margin-top:12px;padding:10px}summary{cursor:pointer;color:#8c2929}details{margin:12px 0} @media(max-width:800px){main{display:flex;flex-direction:column}aside{position:static;width:100%;order:-1}header{flex-wrap:wrap;gap:4px}#preview{width:230px}}
+</style>
+<header><h1>花样簿</h1><a href="吉字工坊.html">吉字工坊 ↗</a><span>传统剪纸素材库　·　第一辑 · 增补版</span></header>
+<main><section><input type="search" id="search" placeholder="搜索图案、关键词或原图序号，如 喜鹊、牡丹、53" aria-label="搜索图案"><nav></nav><p id="count"></p><div id="grid"></div></section>
+<aside><h2>试拼一幅窗花</h2><div id="recipes"></div><div id="preview"></div>
+<label>主图<select id="main"></select></label><label>配饰<select id="side"></select></label><label>边框<select id="frame"></select></label>
+<label>大小<input id="scale" type="range" min="12" max="90" value="56"></label>
+<button id="save">保存透明 PNG</button>
+<p>点图案可替换对应部件。配饰会左右对称排列。保存的是排版草图，实剪前请检查悬空、细线和重叠。</p>
+<details><summary>素材和出处</summary><p>点击编号可查看本地原图。图集样式经过提色、去噪和轮廓描摹，部分保留原作中的花枝、文字和边饰。名称按外形拟定，鸟种仅供检索。字形来自 Noto Sans SC，基础边框和装饰纹为几何绘制。新增花框由原图提取、补线或对称重建。</p><a href="说明.md">查看选样说明与参考资料</a></details></aside></main>
+<script src="catalog.js"></script>
+<script>
+const $=id=>document.getElementById(id)
+const slots={主图:'main',配饰:'side',边框:'frame'}
+const choices=['main','side','frame']
+const byId=id=>motifs.find(m=>m.id===Number(id))
+const aliases={1:'喜鹊',2:'喜鹊',5:'喜鹊登梅',7:'喜鹊 双喜',8:'公鸡',9:'公鸡',10:'公鸡',13:'凤',48:'小孩 儿童',49:'小孩 儿童',50:'小孩 儿童',51:'小孩 儿童',52:'小孩 儿童',29:'鱼 年年有余',38:'花开富贵'}
+let group='全部'
+function filter(){
+ const term=$('search').value.trim()
+ const list=motifs.filter(m=>(group==='全部'||m.group===group)&&(!term||(/^\d+$/.test(term)?String(m.source)===term:[m.name,m.group,m.role,aliases[m.id]].join(' ').includes(term))))
+ $('count').textContent='共 '+list.length+' 款 · 点图试拼，点 SVG 打开独立素材'
+ $('grid').replaceChildren()
+ for(const m of list){
+  const el=document.createElement('div');el.className='tile'
+  const src=m.group==='吉字母版'?'<a href="吉字工坊.html?id='+m.id+'">改样 ↗</a>':m.source
+  el.innerHTML='<button><img loading="lazy" src="'+m.file+'" alt="">'+m.name+'</button><small>'+src+'<a target="_blank" href="'+m.file+'">SVG</a></small>'
+  el.querySelector('button').onclick=()=>{const id=slots[m.role];$(id).value=m.id;if(m.group==='吉字母版'){$('frame').value='0';$('side').value='0';$('scale').value=90}if(id==='frame') fit();render()}
+  $('grid').append(el)
+ }
+}
+for(const name of ['全部',...new Set(motifs.map(m=>m.group))]){
+ const b=document.createElement('button');b.textContent=name;b.setAttribute('aria-pressed',name===group)
+ b.onclick=()=>{group=name;document.querySelectorAll('nav button').forEach(x=>x.setAttribute('aria-pressed',x===b));filter()}
+ document.querySelector('nav').append(b)
+}
+$('search').oninput=filter
+for(const id of choices){
+ const sel=$(id);sel.add(new Option('无','0'))
+ for(const m of motifs)if(id==='frame'?m.role==='边框':m.role!=='边框')sel.add(new Option(m.name,m.id))
+ sel.onchange=()=>{if(id==='frame')fit();render()}
+}
+function fit(){const f=byId($('frame').value),n=f?.name||'';$('scale').value=f?.scale??(n.includes('扇')?36:n.includes('菱')?40:n.includes('方')?60:51)}
+function render(){
+ const p=$('preview');p.replaceChildren()
+ const frame=byId($('frame').value),fan=frame?.name.includes('扇')
+ function place(slot,x,y,size,mirror=false){
+  const m=byId($(slot).value);if(!m)return
+  const im=new Image();im.src=m.file;im.alt=m.name
+  Object.assign(im.style,{width:size+'%',height:size+'%',left:x-size/2+'%',top:y-size/2+'%',transform:mirror?'scaleX(-1)':''})
+  p.append(im)
+ }
+ place('frame',50,50,100);place('main',50,frame?.cy??(fan?51:50),+$('scale').value)
+ const [dx,sy,ss]=({106:[21,41,10],109:[10,50,5],110:[22,50,11],111:[20,50,9],112:[26,50,12]})[frame?.id]||[fan?22:32,fan?41:50,fan?12:15]
+ place('side',50-dx,sy,ss);place('side',50+dx,sy,ss,true)
+ $('save').disabled=!p.children.length
+ if(window.parent!==window){
+  try{sessionStorage.setItem('paper.gallery.v1',JSON.stringify([...choices,'scale'].map(id=>$(id).value)))}catch{}
+ }
+}
+$('scale').oninput=render
+const presets=[['花扇栖鸟',5,0,106],['宫灯迎春',67,0,107],['窗格游鱼',29,0,108],['花鸟双喜',82,0,110],['喜上眉梢',5,0,89],['年年有余',29,0,92],['双喜临门',82,38,95],['祥云纳福',84,101,90],['童趣',48,0,91],['凤舞扇面',13,102,97]]
+function preset(a){choices.forEach((id,i)=>$(id).value=a[i+1]);fit();render()}
+for(const a of presets){const b=document.createElement('button');b.textContent=a[0];b.onclick=()=>preset(a);$('recipes').append(b)}
+window.paperDrawing=async()=>{
+ const c=document.createElement('canvas');c.width=c.height=1600;const ctx=c.getContext('2d')
+ for(const im of [...$('preview').children]){
+  const copy=new Image();copy.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svgCode[im.getAttribute('src')]);await copy.decode()
+  const size=parseFloat(im.style.width)*16,scale=size/Math.max(copy.width,copy.height)
+  ctx.save();ctx.translate(parseFloat(im.style.left)*16+size/2,parseFloat(im.style.top)*16+size/2)
+  if(im.style.transform)ctx.scale(-1,1)
+  ctx.drawImage(copy,-copy.width*scale/2,-copy.height*scale/2,copy.width*scale,copy.height*scale);ctx.restore()
+ }
+ return {canvas:c,name:'花样簿 · '+(byId($('main').value)?.name||$('preview').firstElementChild?.alt)}
+}
+$('save').onclick=async()=>{
+ try{
+ const {canvas:c}=await window.paperDrawing()
+ const a=document.createElement('a');a.href=c.toDataURL();a.download='窗花试拼.png';a.click()
+ }catch(e){alert('保存失败，请重新打开图册再试。')}
+}
+document.querySelector('details p').textContent='样式来自本地图集描摹、独立绘制和吉字工坊。数字为原图编号。'
+filter()
+let saved
+if(window.parent!==window){try{saved=JSON.parse(sessionStorage.getItem('paper.gallery.v1'))}catch{}}
+if(Array.isArray(saved)&&saved.length===4){
+ [...choices,'scale'].forEach((id,i)=>$(id).value=saved[i]);render()
+}else preset(presets[0])
+</script></html>

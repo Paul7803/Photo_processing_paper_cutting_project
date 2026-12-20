@@ -126,7 +126,7 @@ export const useProject = create<ProjectState>((set) => ({
   importProject: (project) => {
     const source = project.meta.source
     const draft = createInputDraft()
-    draft.kind = source.kind
+    if (source.kind !== 'design') draft.kind = source.kind
     if (source.kind === 'photo') draft.imageUrl = source.value
     else if (source.kind === 'text') draft.prompt = source.value
     else if (source.kind === 'glyph' && source.value) draft.glyph = source.value

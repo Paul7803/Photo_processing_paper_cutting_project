@@ -12,6 +12,7 @@ import {
   type StampDraft,
   type ToolParam,
 } from '../canvas/tools'
+import { MotifEditor } from '../components/MotifEditor'
 import { Panel } from '../components/Panel'
 import { Slider } from '../components/Slider'
 import { StubBadge } from '../components/StubBadge'
@@ -89,6 +90,7 @@ export function WorkbenchStage({
   const [toolId, setToolId] = useState<string>('view.pan')
   const [paramsByTool, setParamsByTool] = useState<Record<string, Record<string, unknown>>>({})
   const [stampDraft, setStampDraft] = useState<StampDraft | null>(null)
+  const [editing, edit] = useState(false)
   const [minWidth, setMinWidth] = useState(6)
 
   const tool = getTool(toolId)
@@ -389,6 +391,8 @@ export function WorkbenchStage({
     })
   }
 
+  if(editing && active) return <MotifEditor key={active.layerId} layer={active} close={()=>edit(false)}/>
+
   return (
     <div className="pointer-events-none absolute inset-0 z-20">
       <div className="pointer-events-auto absolute left-3 top-3 z-30 flex min-w-0 items-center gap-2 rounded-full border border-[#ffe0c0]/16 bg-[#18120f]/78 px-3 py-1.5 shadow-[0_8px_26px_rgba(0,0,0,0.36)] backdrop-blur-md">
@@ -422,6 +426,10 @@ export function WorkbenchStage({
       <div className="contents">
       {/* 工具栏 */}
       <div className="pointer-events-auto absolute bottom-3 left-3 top-16 z-20 flex w-[150px] min-h-0 min-w-0 flex-col gap-3 overflow-auto sm:w-[170px] lg:w-[190px]">
+        <button className="rounded-lg border border-amber-200/30 bg-[#301d17] p-3 text-sm text-amber-100 disabled:opacity-50"
+          disabled={!active || !!busy || fold.enabled} onClick={()=>{selectTool('view.pan');edit(true)}}>
+          {fold.enabled?'展开后编辑素材':'素材编辑'}
+        </button>
         {TOOL_GROUPS.map((group) => (
           <Panel key={group.id} title={group.label}>
             <div className="flex flex-col gap-1">
