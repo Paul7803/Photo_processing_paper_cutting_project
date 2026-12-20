@@ -1,7 +1,7 @@
 // node --experimental-strip-types --test tests/courtyard.test.mjs
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { bays, center, free, initialGarden, readGarden, slots } from '../src/showcase/outdoor/layout.ts'
+import { bays, center, free, initialGarden, radius, readGarden, slots, trees } from '../src/showcase/outdoor/layout.ts'
 
 test('players can pass through the four entrances, but not the screens or sculpture', () => {
   assert.equal(slots.length, 12)
@@ -17,6 +17,17 @@ test('players can pass through the four entrances, but not the screens or sculpt
   assert.equal(free(center.x, center.z), false)
   assert.equal(free(2.02, -6.98), true)
   assert.equal(free(2.02, -2.6), false)
+})
+
+test('bamboo clumps keep sufficient clearance from pavilion pillars and eaves', () => {
+  const eaveRadius = radius + 0.69
+  for (const [tx, tz] of trees) {
+    const dist = Math.hypot(tx - center.x, tz - center.z)
+    assert.ok(
+      dist >= eaveRadius + 2.6,
+      `bamboo clump at (${tx}, ${tz}) is too close to pavilion (${dist.toFixed(2)}m from center)`,
+    )
+  }
 })
 
 test('legacy projects start with independent, walkable actor positions', () => {

@@ -39,7 +39,7 @@ export function transform(list:Part[], item:Part, values:Partial<Part>) {
         flipX:!(values.flipX??item.flipX),flipY:values.flipY??item.flipY}
     }
     if(selected.length===2 && (values.linked??item.linked))return {...p,...values}
-    const x=(p.x-pivot.x)*scale,y=(p.y-pivot.y)*scale
+    const x=p.x-pivot.x,y=p.y-pivot.y
     return {...p,...values,
       x:pivot.x+x*Math.cos(a)-y*Math.sin(a)+dx,
       y:pivot.y+x*Math.sin(a)+y*Math.cos(a)+dy,

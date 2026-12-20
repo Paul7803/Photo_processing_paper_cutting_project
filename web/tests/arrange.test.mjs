@@ -34,3 +34,15 @@ test('paired edits mirror around paper centre and can detach',()=>{
   assert.equal(members(detached,detached[0]).length,1)
   assert.equal(transform(detached,detached[0],{x:15})[1].x,73)
 })
+
+test('scaling 4/8/16-way rings resizes each motif in place without shifting positions',()=>{
+  for(const n of [4,8,16]){
+    const ring=arrange(seed,n,32,false)
+    const resized=transform(ring,ring[0],{size:45})
+    for(let i=0;i<n;i++){
+      assert.ok(Math.abs(resized[i].size-45)<1e-9,`n=${n} item ${i} size mismatch`)
+      assert.ok(Math.abs(resized[i].x-ring[i].x)<1e-9,`n=${n} item ${i} x shifted`)
+      assert.ok(Math.abs(resized[i].y-ring[i].y)<1e-9,`n=${n} item ${i} y shifted`)
+    }
+  }
+})
