@@ -59,6 +59,64 @@ def test_glyphs_are_distinct_and_frame_works():
     assert decode_mask(r.json()['layers'][0]['maskDataUrl'])[32,32]
 
 
+def test_glyph_fonts_endpoint_and_fallback():
+    res = client.get('/api/transform/fonts')
+    assert res.status_code == 200
+    fonts = res.json()
+    assert any(f['id'] == 'default' for f in fonts)
+
+    # Unsupported font preset returns 422
+    bad = client.post('/api/transform/glyph', json={'text': '福', 'font': 'nonexistent'})
+    assert bad.status_code == 422
+
+    # 囍 may be absent in STXINGKA.TTF; backend must gracefully fall back instead of failing.
+    r = client.post('/api/transform/glyph', json={'text': '囍', 'font': 'xingkai'})
+    assert r.status_code == 200, r.text
+    mask = decode_mask(r.json()['layers'][0]['maskDataUrl'])
+    assert mask.any() and not mask.all()
+
+
+def test_glyph_art_polarity_carving_frames_patterns_and_connectivity():
+    # Relief vs intaglio produce inverted dominant paper coverage
+    relief = client.post('/api/transform/glyph', json={
+        'text': '福',
+        'params': {'frame': 'diamond', 'glyphPolarity': 'relief', 'glyphConnect': True},
+    })
+    intaglio = client.post('/api/transform/glyph', json={
+        'text': '福',
+        'params': {'frame': 'diamond', 'glyphPolarity': 'intaglio', 'glyphConnect': True},
+    })
+    assert relief.status_code == 200 and intaglio.status_code == 200
+    m_rel = decode_mask(relief.json()['layers'][0]['maskDataUrl'])
+    m_int = decode_mask(intaglio.json()['layers'][0]['maskDataUrl'])
+    assert m_int.sum() > m_rel.sum()
+    assert len(components(m_rel)[1]) == 1
+    assert len(components(m_int)[1]) == 1
+
+    # Inner stroke carving removes interior pixels from solid strokes without emptying glyph
+    solid = decode_mask(client.post('/api/transform/glyph', json={
+        'text': '福',
+        'params': {'lineWidth': 2.0, 'glyphCarving': 'none', 'glyphConnect': False},
+    }).json()['layers'][0]['maskDataUrl'])
+    for carving in ('hollow', 'crescent', 'dot'):
+        carved = decode_mask(client.post('/api/transform/glyph', json={
+            'text': '福',
+            'params': {'lineWidth': 2.0, 'glyphCarving': carving, 'glyphConnect': False},
+        }).json()['layers'][0]['maskDataUrl'])
+        assert 0 < carved.sum() < solid.sum(), f'{carving} did not carve interior pixels'
+
+    # Decorative frames & background lattices produce single cuttable component when connected
+    for frame, pattern in [('petal', 'ice'), ('scallop', 'lattice'), ('circle', 'rays'), ('none', 'ice')]:
+        r = client.post('/api/transform/glyph', json={
+            'text': '春',
+            'params': {'frame': frame, 'glyphPattern': pattern, 'glyphConnect': True},
+        })
+        assert r.status_code == 200, f'{frame}+{pattern}: {r.text}'
+        m = decode_mask(r.json()['layers'][0]['maskDataUrl'])
+        assert m.any() and not m.all()
+        assert len(components(m)[1]) == 1, f'{frame}+{pattern} should be 1 component'
+
+
 def test_photo_aspect_ratio_and_line_width():
     import base64, io
     from PIL import Image

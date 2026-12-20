@@ -1,65 +1,91 @@
-"""Font-backed glyph masks, with explicit missing-glyph validation."""
-import os
-from pathlib import Path
-import cv2
-import numpy as np
+"""Artistic calligraphy glyph masks with polarity, inner carving, frames, lattices, and MST bridging."""
+
 from fastapi import HTTPException
-from fontTools.ttLib import TTFont, TTLibError
-from PIL import Image, ImageDraw, ImageFont
-from ..config import CANVAS_SIZE, ROOT_DIR
+
+from ..config import CANVAS_SIZE
 from ..core.mask import encode_mask
 from ..core.stage import Stage
 from ..schemas import LayerModel, TransformResponse
+from .glyph_art import (
+    FONT_PRESET_MAP,
+    compose_artistic_glyph,
+    resolve_font_path,
+)
 
-_FONT_CANDIDATES = [
-    str(ROOT_DIR / 'assets/fonts/NotoSansSC.ttf'),
-    '/System/Library/Fonts/PingFang.ttc',
-    '/System/Library/Fonts/STHeiti Medium.ttc',
-    'C:/Windows/Fonts/msyh.ttc',
-    '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
-]
-
-
-def load_font(text, size):
-    for path in [os.environ.get('PAPERCUT_FONT', '')] + _FONT_CANDIDATES:
-        if not Path(path).is_file():
-            continue
-        try:
-            with TTFont(path, fontNumber=0) as font:
-                cmap = font.getBestCmap() or {}
-                if not all(ord(c) in cmap for c in text):
-                    continue
-            return ImageFont.truetype(path, size)
-        except (OSError, ValueError, TTLibError, AssertionError):
-            continue
-    raise HTTPException(422, '没有覆盖输入字符的字体，请设置 PAPERCUT_FONT 为中文 TTF/TTC 字体路径')
+_FRAME_LABEL = {
+    "none": "无边框",
+    "square": "方框",
+    "circle": "圆框",
+    "diamond": "菱形斗方",
+    "petal": "莲瓣花框",
+    "scallop": "锯齿团花",
+}
+_POLARITY_LABEL = {"relief": "阳刻", "intaglio": "阴刻"}
+_CARVING_LABEL = {
+    "none": "实心",
+    "hollow": "双钩空心",
+    "crescent": "月牙内雕",
+    "dot": "珠点内雕",
+}
+_PATTERN_LABEL = {
+    "none": "",
+    "ice": "冰裂底纹",
+    "lattice": "窗棂菱格",
+    "rays": "放射光芒",
+}
 
 
 class GlyphTransformStage(Stage):
-    name = 'transform.glyph'
-    owner = '输入端'
+    name = "transform.glyph"
+    owner = "输入端"
     implemented = True
-    description = '字体字形排版、笔画加粗、可选边框'
+    description = "书法字体、阴阳刻、笔画内雕、花边底纹融合与自动连通补桥"
+
     def run(self, req):
         text = req.text.strip()
         if not text or len(text) > 8 or any(c.isspace() for c in text):
-            raise HTTPException(422, '请输入 1–8 个非空白字符')
-        if req.font != 'default':
-            raise HTTPException(422, '目前仅支持 default 字体配置')
-        size = CANVAS_SIZE
-        font = load_font(text, 256)
-        box = font.getbbox(text)
-        ratio = min((size-192)/max(1,box[2]-box[0]), (size-192)/max(1,box[3]-box[1]))
-        font = load_font(text, max(1, int(256*ratio)))
-        box = font.getbbox(text)
-        img = Image.new('L', (size,size))
-        draw = ImageDraw.Draw(img)
-        draw.text(((size-(box[2]-box[0]))/2-box[0], (size-(box[3]-box[1]))/2-box[1]), text, fill=255, font=font)
-        mask = (np.asarray(img)>127).astype(np.uint8)
-        k = max(1, round(req.params.lineWidth*3))
-        mask = cv2.dilate(mask, np.ones((k,k), np.uint8))
-        if req.params.frame == 'square':
-            cv2.rectangle(mask, (32,32), (size-33,size-33), 1, 12)
-        elif req.params.frame == 'circle':
-            cv2.circle(mask, (size//2,size//2), size//2-24, 1, 12)
-        return TransformResponse(layers=[LayerModel(layerId='L0',name=text,maskDataUrl=encode_mask(mask>0))], note='字形初稿已生成；请检查孤岛并按需补桥。')
+            raise HTTPException(422, "请输入 1–8 个非空白字符")
+        font_id = req.font or "default"
+        if font_id not in FONT_PRESET_MAP:
+            raise HTTPException(422, f"不支持的字体预设：{font_id}")
+
+        font_path, used_fallback = resolve_font_path(text, font_id)
+        if not font_path:
+            raise HTTPException(
+                422,
+                "没有覆盖输入字符的字体，请设置 PAPERCUT_FONT 为中文 TTF/TTC 字体路径",
+            )
+
+        p = req.params
+        mask, n_components, bridges = compose_artistic_glyph(
+            text,
+            font_path,
+            CANVAS_SIZE,
+            line_width=p.lineWidth,
+            frame=p.frame,
+            polarity=p.glyphPolarity,
+            carving=p.glyphCarving,
+            pattern=p.glyphPattern,
+            connect=p.glyphConnect,
+        )
+
+        font_label = FONT_PRESET_MAP[font_id].label
+        parts = [
+            f"{font_label}（缺字回退）" if used_fallback else font_label,
+            _POLARITY_LABEL.get(p.glyphPolarity, p.glyphPolarity),
+        ]
+        if p.frame != "none":
+            parts.append(_FRAME_LABEL.get(p.frame, p.frame))
+        if p.glyphCarving != "none":
+            parts.append(_CARVING_LABEL.get(p.glyphCarving, p.glyphCarving))
+        if p.glyphPattern != "none":
+            parts.append(_PATTERN_LABEL.get(p.glyphPattern, p.glyphPattern))
+        if bridges > 0:
+            parts.append(f"自动连桥 {bridges} 处")
+        parts.append(f"{n_components} 个连通块")
+        note = " · ".join(parts)
+
+        return TransformResponse(
+            layers=[LayerModel(layerId="L0", name=text, maskDataUrl=encode_mask(mask))],
+            note=note,
+        )

@@ -36,7 +36,11 @@ class PhotoGuide(BaseModel):
 class TransformParams(BaseModel):
     """生成/变换参数。前端滑块直接映射到这些字段。"""
 
-    frame: Literal["none", "square", "circle"] = "none"
+    frame: Literal["none", "square", "circle", "diamond", "petal", "scallop"] = "none"
+    glyphPolarity: Literal["relief", "intaglio"] = "relief"
+    glyphCarving: Literal["none", "hollow", "crescent", "dot"] = "none"
+    glyphPattern: Literal["none", "ice", "lattice", "rays"] = "none"
+    glyphConnect: bool = True
     mode: Literal["silhouette", "lineart", "traditional", "feather", "architecture"] = "silhouette"
     crescents: bool = True
     guides: list[PhotoGuide] = Field(default_factory=list, max_length=64)

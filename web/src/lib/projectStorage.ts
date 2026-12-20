@@ -54,7 +54,23 @@ function normalizeParams(raw: unknown): TransformParams {
   const pick = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T =>
     allowed.includes(value as T) ? (value as T) : fallback
   return {
-    frame: pick(raw.frame, ['none', 'square', 'circle'] as const, base.frame),
+    frame: pick(
+      raw.frame,
+      ['none', 'square', 'circle', 'diamond', 'petal', 'scallop'] as const,
+      base.frame,
+    ),
+    glyphPolarity: pick(raw.glyphPolarity, ['relief', 'intaglio'] as const, base.glyphPolarity),
+    glyphCarving: pick(
+      raw.glyphCarving,
+      ['none', 'hollow', 'crescent', 'dot'] as const,
+      base.glyphCarving,
+    ),
+    glyphPattern: pick(
+      raw.glyphPattern,
+      ['none', 'ice', 'lattice', 'rays'] as const,
+      base.glyphPattern,
+    ),
+    glyphConnect: typeof raw.glyphConnect === 'boolean' ? raw.glyphConnect : base.glyphConnect,
     mode: pick(
       raw.mode,
       ['silhouette', 'lineart', 'traditional', 'feather', 'architecture'] as const,
@@ -87,6 +103,7 @@ function normalizeInputDraft(raw: unknown): InputDraft {
     imageName: typeof raw.imageName === 'string' ? raw.imageName : base.imageName,
     prompt: typeof raw.prompt === 'string' ? raw.prompt : base.prompt,
     glyph: typeof raw.glyph === 'string' ? raw.glyph : base.glyph,
+    glyphFont: typeof raw.glyphFont === 'string' && raw.glyphFont ? raw.glyphFont : base.glyphFont,
     scratchShape: SHAPE_IDS.includes(raw.scratchShape as PaperShapeId)
       ? (raw.scratchShape as PaperShapeId)
       : base.scratchShape,

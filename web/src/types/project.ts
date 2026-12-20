@@ -11,12 +11,24 @@ export const DEFAULT_PAPER_COLOR = '#c8102e'
 
 export type SourceKind = 'photo' | 'text' | 'glyph' | 'scratch'
 
+export interface GlyphFontOption {
+  id: string
+  label: string
+  hint: string
+}
+
+export type GlyphFrame = 'none' | 'square' | 'circle' | 'diamond' | 'petal' | 'scallop'
+export type GlyphPolarity = 'relief' | 'intaglio'
+export type GlyphCarving = 'none' | 'hollow' | 'crescent' | 'dot'
+export type GlyphPattern = 'none' | 'ice' | 'lattice' | 'rays'
+
 export interface InputDraft {
   kind: SourceKind
   imageUrl: string
   imageName: string
   prompt: string
   glyph: string
+  glyphFont: string
   scratchShape: PaperShapeId
   scratchScale: number
   scratchPaperColor: string
@@ -32,6 +44,7 @@ export function createInputDraft(): InputDraft {
     imageName: '',
     prompt: '',
     glyph: '福',
+    glyphFont: 'kaiti',
     scratchShape: 'circle',
     scratchScale: 0.84,
     scratchPaperColor: DEFAULT_PAPER_COLOR,
@@ -62,7 +75,11 @@ export interface PhotoGuide {
 }
 
 export interface TransformParams {
-  frame: 'none' | 'square' | 'circle'
+  frame: GlyphFrame
+  glyphPolarity: GlyphPolarity
+  glyphCarving: GlyphCarving
+  glyphPattern: GlyphPattern
+  glyphConnect: boolean
   mode: 'silhouette' | 'lineart' | 'traditional' | 'feather' | 'architecture'
   guides: PhotoGuide[]
   centerSubject: boolean
@@ -198,6 +215,7 @@ export function defaultTransformParams(): TransformParams {
     mode: 'traditional', crescents: true, guides: [], centerSubject: true,
     extraction: 'auto', ornament: 0.55, mirror: 'none', joinNearby: true, photoFrame: 'none',
     backgroundTolerance: 0.3, fillHoles: true, frame: 'none',
+    glyphPolarity: 'relief', glyphCarving: 'none', glyphPattern: 'none', glyphConnect: true,
     detail: 0.5, lineWidth: 1, hollowRatio: 0.3, nLayers: 1,
   }
 }

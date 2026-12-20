@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from ..core.registry import call
+from ..stages.glyph_art import list_available_fonts
 from ..schemas import (
     GlyphTransformRequest,
     PhotoTransformRequest,
@@ -13,6 +14,11 @@ from ..schemas import (
 )
 
 router = APIRouter(tags=["transform"])
+
+
+@router.get("/fonts")
+def list_fonts() -> list[dict[str, str]]:
+    return list_available_fonts()
 
 
 @router.post("/photo", response_model=TransformResponse)

@@ -7,6 +7,7 @@ import type {
   AnimateResponse,
   BridgeResponse,
   FoldUnfoldResponse,
+  GlyphFontOption,
   HealthResponse,
   PngExportResponse,
   Point,
@@ -59,6 +60,7 @@ export const api = {
     post<TransformResponse>('/api/transform/photo', { imageDataUrl, params }),
   transformText: (prompt: string, params: TransformParams) =>
     post<TransformResponse>('/api/transform/text', { prompt, params }),
+  listGlyphFonts: () => request<GlyphFontOption[]>('/api/transform/fonts'),
   transformGlyph: (text: string, font: string, params: TransformParams) =>
     post<TransformResponse>('/api/transform/glyph', { text, font, params }),
 

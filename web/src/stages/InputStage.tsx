@@ -20,10 +20,57 @@ import {
   CANVAS_SIZE,
   defaultFoldState,
   defaultTransformParams,
+  type GlyphCarving,
+  type GlyphFontOption,
+  type GlyphFrame,
+  type GlyphPattern,
+  type GlyphPolarity,
   type SourceKind,
   type TransformParams,
   type TransformResponse,
 } from '../types/project'
+
+const DEFAULT_GLYPH_FONTS: GlyphFontOption[] = [
+  { id: 'default', label: '思源黑体', hint: '现代醒目（默认）' },
+]
+
+const GLYPH_FRAME_OPTIONS: { value: GlyphFrame; label: string }[] = [
+  { value: 'none', label: '无边框' },
+  { value: 'square', label: '方框' },
+  { value: 'circle', label: '圆框' },
+  { value: 'diamond', label: '菱形斗方' },
+  { value: 'petal', label: '莲瓣花框' },
+  { value: 'scallop', label: '锯齿团花' },
+]
+
+const GLYPH_CARVING_OPTIONS: { value: GlyphCarving; label: string }[] = [
+  { value: 'none', label: '实心' },
+  { value: 'hollow', label: '双钩空心' },
+  { value: 'crescent', label: '月牙内雕' },
+  { value: 'dot', label: '珠点内雕' },
+]
+
+const GLYPH_PATTERN_OPTIONS: { value: GlyphPattern; label: string }[] = [
+  { value: 'none', label: '无底纹' },
+  { value: 'ice', label: '冰裂纹' },
+  { value: 'lattice', label: '窗棂菱格' },
+  { value: 'rays', label: '放射光芒' },
+]
+
+const GLYPH_PRESET_CHARS = ['福', '喜', '囍', '春', '寿', '家']
+
+function glyphCacheKey(text: string, font: string, params: TransformParams): string {
+  return JSON.stringify([
+    text,
+    font,
+    params.frame,
+    params.glyphPolarity,
+    params.glyphCarving,
+    params.glyphPattern,
+    params.glyphConnect,
+    params.lineWidth,
+  ])
+}
 
 const KINDS: { id: SourceKind | StudioMode; label: string; hint: string }[] = [
   { id: 'photo', label: '照片', hint: '上传人像 / 动物 / 建筑等照片' },
@@ -85,6 +132,7 @@ export function InputStage() {
     imageName,
     prompt,
     glyph,
+    glyphFont,
     scratchShape,
     scratchScale,
     scratchPaperColor,
@@ -102,6 +150,42 @@ export function InputStage() {
     result: TransformResponse
   } | null>(null)
   const current = preview?.image === imageUrl && preview.params === params ? preview.result : null
+  const [glyphFonts, setGlyphFonts] = useState<GlyphFontOption[]>(DEFAULT_GLYPH_FONTS)
+  const [glyphFontsUnavailable, setGlyphFontsUnavailable] = useState(false)
+  const [glyphPreview, setGlyphPreview] = useState<{
+    key: string
+    result: TransformResponse
+  } | null>(null)
+  const normalizedGlyph = glyph.trim()
+  const activeGlyphFont = glyphFonts.some((f) => f.id === glyphFont) ? glyphFont : glyphFonts[0].id
+  const activeGlyphKey = glyphCacheKey(normalizedGlyph, activeGlyphFont, params)
+  const glyphCurrent = glyphPreview?.key === activeGlyphKey ? glyphPreview.result : null
+
+  useEffect(() => {
+    let cancelled = false
+    api
+      .listGlyphFonts()
+      .then((fonts) => {
+        if (cancelled || !fonts.length) return
+        setGlyphFonts(fonts)
+        setGlyphFontsUnavailable(false)
+        const currentFont = useProject.getState().inputDraft.glyphFont
+        if (!fonts.some((f) => f.id === currentFont)) {
+          setInputDraft({ glyphFont: fonts[0].id })
+        }
+      })
+      .catch(() => {
+        if (cancelled) return
+        setGlyphFontsUnavailable(true)
+        // Ensure displayed font ('default') matches the request sent to an older backend.
+        if (useProject.getState().inputDraft.glyphFont !== 'default') {
+          setInputDraft({ glyphFont: 'default' })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [setInputDraft])
   const [studio, setStudio] = useState<StudioMode | null>(null)
   const setKind = (id: SourceKind | StudioMode) => {
     if (id === 'studio' || id === 'gallery') setStudio(id)
@@ -229,11 +313,15 @@ export function InputStage() {
           ? current ?? await api.transformPhoto(imageUrl, params)
           : kind === 'text'
             ? await api.transformText(prompt, params)
-            : await api.transformGlyph(glyph, 'default', params)
+            : glyphCurrent ?? await api.transformGlyph(normalizedGlyph, activeGlyphFont, params)
 
       if (useProject.getState().inputDraft !== inputDraft) return
       if (previewOnly) {
-        setPreview({ image: imageUrl, params, result: res })
+        if (kind === 'photo') {
+          setPreview({ image: imageUrl, params, result: res })
+        } else if (kind === 'glyph') {
+          setGlyphPreview({ key: activeGlyphKey, result: res })
+        }
         return
       }
       if (useProject.getState().project.layers.length > 0) commit()
@@ -247,7 +335,7 @@ export function InputStage() {
       pushOp({
         tool: `transform.${kind}`,
         label: `生成剪纸（${kind}）`,
-        params: { ...params },
+        params: kind === 'glyph' ? { ...params, font: activeGlyphFont } : { ...params },
         stubbed: res.stubbed,
       })
       enterDesktop()
@@ -345,12 +433,64 @@ export function InputStage() {
           )}
 
           {kind === 'glyph' && (
-            <div className="space-y-3"><div className="flex gap-3">{['福', '喜', '囍'].map(c => <button key={c} onClick={() => setGlyph(c)} className="rounded bg-white/10 px-4 py-2">{c}</button>)}</div><input maxLength={8}
-              value={glyph}
-              onChange={(e) => setGlyph(e.target.value)}
-              placeholder="输入 1–8 个字符"
-              className="w-full rounded border border-white/10 bg-[#14110f] p-3 text-lg text-[#f2e9dc] outline-none focus:border-[#c8102e]"
-            /><select aria-label="字形边框" value={params.frame} onChange={e => setParam('frame', e.target.value as TransformParams['frame'])} className="rounded bg-[#14110f] p-2"><option value="none">无边框</option><option value="square">方框</option><option value="circle">圆框</option></select></div>
+            <div className="flex flex-1 flex-col gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {GLYPH_PRESET_CHARS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setGlyph(c)}
+                    className={`rounded border px-3.5 py-1.5 text-sm transition ${
+                      glyph === c
+                        ? 'border-[#c8102e] bg-[#c8102e]/20 text-[#ffd9d9]'
+                        : 'border-white/10 bg-white/10 text-[#f2e9dc] hover:bg-white/15'
+                    }`}
+                  >
+                    {c}
+                  </button>
+                ))}
+              </div>
+              <input
+                maxLength={8}
+                value={glyph}
+                onChange={(e) => setGlyph(e.target.value)}
+                placeholder="输入 1–8 个字符"
+                className="w-full rounded border border-white/10 bg-[#14110f] p-3 text-lg text-[#f2e9dc] outline-none focus:border-[#c8102e]"
+              />
+              {glyphPreview ? (
+                <div className="flex min-h-48 flex-1 flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2 text-xs text-[#c9bcae]">
+                    <span className="truncate">
+                      {glyphPreview.result.layers[0].name}
+                      {glyphPreview.result.note && ` · ${glyphPreview.result.note}`}
+                      {!glyphCurrent && ' · 上次预览'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setGlyphPreview(null)}
+                      className="shrink-0 text-[#a3968a] transition hover:text-[#f2e9dc]"
+                    >
+                      收起
+                    </button>
+                  </div>
+                  <div className="flex flex-1 items-center justify-center rounded border border-white/10 bg-[#f5efe6] p-4">
+                    <MaskPreview
+                      dataUrl={glyphPreview.result.layers[0].maskDataUrl}
+                      color={glyphPreview.result.layers[0].paperColor}
+                      className="aspect-square max-h-[clamp(180px,calc(100vh-445px),46vh)] max-w-full rounded"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="flex min-h-48 flex-1 items-center justify-center rounded border border-dashed border-white/10 bg-[#14110f]">
+                  <span className="text-xs text-[#a3968a]">
+                    {normalizedGlyph
+                      ? '调整右侧字形工艺后点击「预览效果」查看剪纸效果'
+                      : '输入汉字后可预览剪纸效果'}
+                  </span>
+                </div>
+              )}
+            </div>
           )}
 
           {kind === 'scratch' && (
@@ -406,10 +546,27 @@ export function InputStage() {
         </Panel>
 
         <div className="flex gap-3">
-          {kind === 'photo' && (
-            <button onClick={() => generate(true)} disabled={!imageUrl || !!busy || !!current}
-              className="rounded-md border border-white/15 px-6 py-2 text-sm hover:bg-white/10 disabled:opacity-40">
-              {preview ? (current ? '预览已更新' : '更新预览') : '预览效果'}
+          {(kind === 'photo' || kind === 'glyph') && (
+            <button
+              onClick={() => generate(true)}
+              disabled={
+                kind === 'photo'
+                  ? !imageUrl || !!busy || !!current
+                  : !normalizedGlyph || !!busy || !!glyphCurrent
+              }
+              className="rounded-md border border-white/15 px-6 py-2 text-sm hover:bg-white/10 disabled:opacity-40"
+            >
+              {kind === 'photo'
+                ? preview
+                  ? current
+                    ? '预览已更新'
+                    : '更新预览'
+                  : '预览效果'
+                : glyphPreview
+                  ? glyphCurrent
+                    ? '预览已更新'
+                    : '更新预览'
+                  : '预览效果'}
             </button>
           )}
           {enhanced && preview && preview.params.mode === params.mode && (
@@ -436,9 +593,124 @@ export function InputStage() {
       </div>
 
       <div className="flex min-w-0 flex-col gap-4">
-        <Panel title={kind === 'scratch' ? '纸张参数' : '变换参数'}>
+        <Panel title={kind === 'scratch' ? '纸张参数' : kind === 'glyph' ? '字形工艺' : '变换参数'}>
           <div className="flex flex-col gap-3">
-            {kind === 'scratch' ? (
+            {kind === 'glyph' ? (
+              <>
+                <label className="block text-xs text-[#a3968a]">
+                  书法字体
+                  <select
+                    aria-label="书法字体"
+                    value={activeGlyphFont}
+                    onChange={(e) => setInputDraft({ glyphFont: e.target.value })}
+                    className="mt-1 w-full rounded border border-white/10 bg-[#14110f] p-1.5 text-sm text-[#f2e9dc]"
+                  >
+                    {glyphFonts.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label} · {f.hint}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {glyphFontsUnavailable && (
+                  <p className="rounded border border-amber-400/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-200">
+                    未检测到字体列表接口（/api/transform/fonts），请重启后端服务以加载书法字体与新工艺。
+                  </p>
+                )}
+
+                <div className="flex flex-col gap-1">
+                  <span className="text-xs text-[#a3968a]">雕刻工艺</span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        ['relief', '阳刻 · 留红字'],
+                        ['intaglio', '阴刻 · 镂空字'],
+                      ] as [GlyphPolarity, string][]
+                    ).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={params.glyphPolarity === value}
+                        onClick={() => setParam('glyphPolarity', value)}
+                        className="rounded border border-white/10 bg-[#14110f] px-2 py-1.5 text-xs text-[#a3968a] transition hover:border-white/25 aria-pressed:border-[#c8102e] aria-pressed:bg-[#c8102e]/20 aria-pressed:text-[#ffd9d9]"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="block text-xs text-[#a3968a]">
+                  笔画内雕
+                  <select
+                    aria-label="笔画内雕"
+                    value={params.glyphCarving}
+                    onChange={(e) => setParam('glyphCarving', e.target.value as GlyphCarving)}
+                    className="mt-1 w-full rounded border border-white/10 bg-[#14110f] p-1.5 text-sm text-[#f2e9dc]"
+                  >
+                    {GLYPH_CARVING_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block text-xs text-[#a3968a]">
+                  外框样式
+                  <select
+                    aria-label="字形边框"
+                    value={params.frame}
+                    onChange={(e) => setParam('frame', e.target.value as GlyphFrame)}
+                    className="mt-1 w-full rounded border border-white/10 bg-[#14110f] p-1.5 text-sm text-[#f2e9dc]"
+                  >
+                    {GLYPH_FRAME_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block text-xs text-[#a3968a]">
+                  底纹融合
+                  <select
+                    aria-label="底纹融合"
+                    value={params.glyphPattern}
+                    onChange={(e) => setParam('glyphPattern', e.target.value as GlyphPattern)}
+                    className="mt-1 w-full rounded border border-white/10 bg-[#14110f] p-1.5 text-sm text-[#f2e9dc]"
+                  >
+                    {GLYPH_PATTERN_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <Slider
+                  label="线条粗细"
+                  value={params.lineWidth}
+                  min={0.1}
+                  max={5}
+                  step={0.1}
+                  onChange={(v) => setParam('lineWidth', v)}
+                  format={(v) => `${v.toFixed(1)}×`}
+                />
+
+                <label className="flex items-center gap-2 text-xs text-[#f2e9dc]">
+                  <input
+                    type="checkbox"
+                    checked={params.glyphConnect}
+                    onChange={(e) => setParam('glyphConnect', e.target.checked)}
+                  />
+                  自动连通补桥（消除孤岛）
+                </label>
+                <p className="text-[11px] leading-relaxed text-[#a3968a]">
+                  使用距离变换与结构张量沿笔画方向内雕纹样，并在底纹周围留出透气护边；开启自动连桥可保证偏旁与内芯连成整张可剪纸稿。
+                </p>
+              </>
+            ) : kind === 'scratch' ? (
               <>
                 <Slider
                   label="纸张大小"
