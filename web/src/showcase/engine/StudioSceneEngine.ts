@@ -28,7 +28,7 @@ import {
   renderLanternPanelCanvas,
 } from '../graphics/LampCompositor'
 import { buildLanternMesh, createLampFrameMaterials } from '../graphics/LanternMeshBuilder'
-import { maskFromDataUrl, maskToImageData } from '../../lib/mask'
+import { loadImage, maskFromDataUrl, maskToImageData } from '../../lib/mask'
 import { renderPaperCutMotifDataUrl } from '../graphics/PaperCutPresets'
 import {
   createCorkTextures,
@@ -624,11 +624,18 @@ export class StudioSceneEngine {
         this.activeCutMat.map = this.defaultActiveCutTex
         this.activeCutMat.needsUpdate = true
       }
+      this.activeCutMesh.scale.set(1, 1, 1)
       this.activeCutMesh.position.set(PAPER_MAT_LOCAL_X, TABLE_Y + 0.008, PAPER_MAT_LOCAL_Z)
       return
     }
 
     try {
+      const img = await loadImage(layer.maskDataUrl)
+      if (this.disposed || seq !== this.activeCutSyncSeq || !this.activeCutMat || !this.activeCutMesh) {
+        return
+      }
+      const natW = img.naturalWidth || 1024
+      const natH = img.naturalHeight || 1024
       const buf = await maskFromDataUrl(layer.maskDataUrl, 512)
       if (this.disposed || seq !== this.activeCutSyncSeq || !this.activeCutMat || !this.activeCutMesh) {
         return
@@ -651,6 +658,7 @@ export class StudioSceneEngine {
       this.activeCutMat.needsUpdate = true
       prevCustom?.dispose()
 
+      this.activeCutMesh.scale.set(natW / 1024, natH / 1024, 1)
       const ox = ((layer.offsetX ?? 0) / 1024) * paperSpan
       const oy = ((layer.offsetY ?? 0) / 1024) * paperSpan
       this.activeCutMesh.position.set(

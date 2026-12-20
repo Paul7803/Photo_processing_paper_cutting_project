@@ -85,11 +85,13 @@ const MAT_ASPECT = 1440 / 760
 const MAT_HEIGHT_RATIO = 1.24
 
 function getPaperOffsetBounds(width: number, height: number): { maxX: number; maxY: number } {
-  const matH = height * MAT_HEIGHT_RATIO
+  const matH = CANVAS_SIZE * MAT_HEIGHT_RATIO
   const matW = matH * MAT_ASPECT
+  const refW = Math.min(width, CANVAS_SIZE)
+  const refH = Math.min(height, CANVAS_SIZE)
   return {
-    maxX: Math.max(0, Math.round((matW - width * 0.88) / 2)),
-    maxY: Math.max(0, Math.round((matH - height * 0.88) / 2)),
+    maxX: Math.max(0, Math.round((matW - refW * 0.88) / 2)),
+    maxY: Math.max(0, Math.round((matH - refH * 0.88) / 2)),
   }
 }
 
@@ -456,8 +458,8 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
     }
 
     const buf = bufferRef.current
-    const worldW = buf?.width ?? CANVAS_SIZE
-    const worldH = buf?.height ?? CANVAS_SIZE
+    const worldW = CANVAS_SIZE
+    const worldH = CANVAS_SIZE
 
     ctx.save()
     ctx.translate(v.ox, v.oy)
@@ -521,7 +523,7 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
 
     const currentFold = foldRef.current
 
-    // 3. 纸张局部坐标系：整张纸连同裁切边界、折痕线、印章与工具预览一起无损平移
+    // 3. 纸张局部坐标系：按 CANVAS_SIZE 居中锚定，扩展画布旋转时保持 1:1 恒定物理大小
     const baseOffset = paperOffsetRef.current
     const { ox: paperOx, oy: paperOy } = clampOffset(
       baseOffset.ox + (preview ? Math.round(preview.dx) : 0),
@@ -529,8 +531,10 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       buf.width,
       buf.height,
     )
+    const centerPadX = (CANVAS_SIZE - buf.width) / 2
+    const centerPadY = (CANVAS_SIZE - buf.height) / 2
 
-    ctx.translate(paperOx, paperOy)
+    ctx.translate(centerPadX + paperOx, centerPadY + paperOy)
     ctx.imageSmoothingEnabled = false
 
     // 彩色剪纸图形直接铺在绿色切割垫上，镂空处透出下方切割垫
@@ -694,9 +698,8 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
   const fitView = useCallback((): boolean => {
     const canvas = canvasRef.current
     if (!sizedRef.current || !canvas || canvas.width <= 0 || canvas.height <= 0) return false
-    const buf = bufferRef.current
-    const w = buf?.width ?? CANVAS_SIZE
-    const h = buf?.height ?? CANVAS_SIZE
+    const w = CANVAS_SIZE
+    const h = CANVAS_SIZE
     const rect = surfaceRectRef.current
     if (rect && rect.width > 0 && rect.height > 0) {
       const matH = h * MAT_HEIGHT_RATIO
@@ -928,6 +931,12 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       point,
       params: toolParams,
       log: (label, params) => onOp(label, params),
+      setMaskBuffer: (next) => {
+        buf.mask = next.mask
+        buf.width = next.width
+        buf.height = next.height
+        offscreenMetaRef.current = null
+      },
       commit: () => {
         onCommit()
         const nextUrl = maskToDataUrl(buf)
@@ -971,9 +980,11 @@ export const MaskCanvas = forwardRef<MaskCanvasHandle, Props>(function MaskCanva
       buf.width,
       buf.height,
     )
+    const centerPadX = (CANVAS_SIZE - buf.width) / 2
+    const centerPadY = (CANVAS_SIZE - buf.height) / 2
     return {
-      x: world.x - ox,
-      y: world.y - oy,
+      x: world.x - centerPadX - ox,
+      y: world.y - centerPadY - oy,
     }
   }
 

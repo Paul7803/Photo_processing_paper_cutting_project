@@ -64,6 +64,8 @@ export interface ToolContext {
   params: Record<string, unknown>
   /** 记录一条操作日志。 */
   log: (label: string, params?: Record<string, unknown>) => void
+  /** 替换当前掩码缓冲尺寸（如旋转时为防截断动态扩展画布，保持 1:1 像素尺寸）。 */
+  setMaskBuffer?: (next: { mask: Uint8Array; width: number; height: number }) => void
   /** 把当前缓冲写回项目（会进入撤销栈），并返回新快照的 data URL。 */
   commit: () => string
   /** 设置实时平移预览偏移（仅影响画布显示，不修改掩码且不进撤销栈）。 */
@@ -1094,25 +1096,34 @@ export const TOOLS: Tool[] = [
     onApply: (ctx) => {
       const angle = numParam(ctx.params, 'angle', 15)
       if (angle === 0) return
-      const origin = rotationOriginTracker.applyIncremental(
+      const oldW = ctx.width
+      const oldH = ctx.height
+      const { mask, width, height, origin } = rotationOriginTracker.applyIncrementalExpanded(
         ctx.mask,
         ctx.width,
         ctx.height,
         angle,
         ctx.snapshotKey,
       )
+      if (ctx.setMaskBuffer) {
+        ctx.setMaskBuffer({ mask, width, height })
+      } else if (width === ctx.width && height === ctx.height) {
+        ctx.mask.set(mask)
+      }
       const nextKey = ctx.commit()
       rotationOriginTracker.record(nextKey, origin)
       if (ctx.fold.enabled && ctx.fold.folds.length > 0) {
-        const cx = (ctx.width - 1) / 2
-        const cy = (ctx.height - 1) / 2
+        const oldCx = (oldW - 1) / 2
+        const oldCy = (oldH - 1) / 2
+        const newCx = (width - 1) / 2
+        const newCy = (height - 1) / 2
         const rad = (angle * Math.PI) / 180
         const cos = Math.cos(rad)
         const sin = Math.sin(rad)
         const rot = (p: MaskPoint): MaskPoint => {
-          const dx = p.x - cx
-          const dy = p.y - cy
-          return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos }
+          const dx = p.x - oldCx
+          const dy = p.y - oldCy
+          return { x: newCx + dx * cos - dy * sin, y: newCy + dx * sin + dy * cos }
         }
         const nextFolds: FoldOp[] = ctx.fold.folds.map((op) => {
           if (op.kind === 'line') {

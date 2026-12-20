@@ -13,6 +13,7 @@ import {
   mapPointToFoldTargets,
   reflectPointAcrossLine,
   rotateMask,
+  rotateMaskExpanded,
   RotationOriginTracker,
   stampPattern,
   translateMask,
@@ -144,6 +145,43 @@ test('RotationOriginTracker prevents cumulative degradation across repeated rota
   rotateMask(expectedEdited90, w, h, 90)
   tracker.applyIncremental(edited, w, h, 90, 'edited-by-brush')
   assert.equal(diffPixels(edited, expectedEdited90), 0)
+})
+
+test('rotateMaskExpanded keeps 1:1 size without clipping at 45° and restores original dimensions at 90°', () => {
+  const size = 128
+  const square = createPaperShapeMask('square', size, { scale: 0.92 }).mask
+  const origArea = countPaper(square)
+  const tracker = new RotationOriginTracker(10)
+
+  // 旋转 45° 时，保持 1:1 原始像素大小并自动扩展画布，既不缩小也不截断任何边角
+  const r45 = tracker.applyIncrementalExpanded(square, size, size, 45, 'sq-0')
+  tracker.record('sq-45', r45.origin)
+  assert.ok(r45.width > size && r45.height > size, `expected expanded canvas at 45°, got ${r45.width}x${r45.height}`)
+  const area45 = countPaper(r45.mask)
+  assert.ok(
+    Math.abs(area45 - origArea) <= origArea * 0.015,
+    `expected constant 1:1 area (~${origArea}), got ${area45}`,
+  )
+  for (let i = 0; i < r45.width; i++) {
+    assert.equal(r45.mask[i], 0, `top border clipped at x=${i}`)
+    assert.equal(r45.mask[(r45.height - 1) * r45.width + i], 0, `bottom border clipped at x=${i}`)
+  }
+  for (let i = 0; i < r45.height; i++) {
+    assert.equal(r45.mask[i * r45.width], 0, `left border clipped at y=${i}`)
+    assert.equal(r45.mask[i * r45.width + (r45.width - 1)], 0, `right border clipped at y=${i}`)
+  }
+
+  // 继续旋转 +45° 至 90°：自动回到原始 128×128 画布并与原方形完全一致
+  const r90 = tracker.applyIncrementalExpanded(r45.mask, r45.width, r45.height, 45, 'sq-45')
+  assert.equal(r90.width, size)
+  assert.equal(r90.height, size)
+  assert.equal(diffPixels(r90.mask, square), 0)
+
+  // 本身不会超出边界的居中圆形不扩展画布
+  const circle = createPaperShapeMask('circle', size, { scale: 0.8 }).mask
+  const rCircle = rotateMaskExpanded(circle, size, size, 37)
+  assert.equal(rCircle.width, size)
+  assert.equal(rCircle.height, size)
 })
 
 test('translateMask shifts pixels cleanly and clips out-of-bounds areas', () => {

@@ -1663,8 +1663,64 @@ function sampleMaskBSpline(
   return sum
 }
 
+const MAX_EXPANDED_CANVAS = 2048
+
 /**
- * 绕画布中心旋转（逆向仿射变换 + 90° 倍数无损直转 + 三次 B 样条平滑二值重采样）。
+ * 计算源掩码顺时针旋转 rad 弧度后，保持 1:1 原始像素大小且不截断任何边角所需的最小画布尺寸（偶数）。
+ * 由于固定行 y 上旋转坐标关于 x 严格线性，每行仅需检查最左/最右两个纸像素即可得到精确极值。
+ */
+function computeRotatedCanvasSize(
+  src: Uint8Array,
+  width: number,
+  height: number,
+  rad: number,
+): { outW: number; outH: number } {
+  const cx = (width - 1) / 2
+  const cy = (height - 1) / 2
+  const margin = 4
+  const cosR = Math.cos(rad)
+  const sinR = Math.sin(rad)
+  let maxAbsX = 0
+  let maxAbsY = 0
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width
+    let left = -1
+    for (let x = 0; x < width; x++) {
+      if (src[row + x] > 127) {
+        left = x
+        break
+      }
+    }
+    if (left < 0) continue
+    let right = left
+    for (let x = width - 1; x > left; x--) {
+      if (src[row + x] > 127) {
+        right = x
+        break
+      }
+    }
+    const dy = y - cy
+    for (const x of left === right ? [left] : [left, right]) {
+      const dx = x - cx
+      const rx = Math.abs(dx * cosR - dy * sinR)
+      const ry = Math.abs(dx * sinR + dy * cosR)
+      if (rx > maxAbsX) maxAbsX = rx
+      if (ry > maxAbsY) maxAbsY = ry
+    }
+  }
+
+  const fitsOriginal = maxAbsX <= cx - 1 && maxAbsY <= cy - 1
+  if (fitsOriginal) return { outW: width, outH: height }
+
+  const need = Math.ceil(Math.max(maxAbsX, maxAbsY) * 2) + margin * 2
+  const evenNeed = need % 2 === 0 ? need : need + 1
+  const side = Math.min(MAX_EXPANDED_CANVAS, Math.max(width, height, evenNeed))
+  return { outW: side, outH: side }
+}
+
+/**
+ * 绕画布中心按 1:1 原始尺寸旋转（逆向仿射变换 + 90° 倍数无损直转 + 三次 B 样条平滑二值重采样）。
  * angleDeg 为顺时针旋转角度（度）。
  */
 export function rotateMask(
@@ -1732,6 +1788,51 @@ export function rotateMask(
   }
 }
 
+/**
+ * 保持 1:1 原始像素尺寸绕中心旋转；若边角超出原画布，自动对称扩展画布至刚好完整容纳，绝不缩放也绝不截断。
+ */
+export function rotateMaskExpanded(
+  src: Uint8Array,
+  width: number,
+  height: number,
+  angleDeg: number,
+): { mask: Uint8Array; width: number; height: number } {
+  const norm = ((angleDeg % 360) + 360) % 360
+  if (norm < 1e-6 || 360 - norm < 1e-6) {
+    return { mask: new Uint8Array(src), width, height }
+  }
+  const rad = (norm * Math.PI) / 180
+  const { outW, outH } = computeRotatedCanvasSize(src, width, height, rad)
+  if (outW === width && outH === height) {
+    const out = new Uint8Array(src)
+    rotateMask(out, width, height, norm)
+    return { mask: out, width, height }
+  }
+  const out = new Uint8Array(outW * outH)
+  const srcCx = (width - 1) / 2
+  const srcCy = (height - 1) / 2
+  const dstCx = (outW - 1) / 2
+  const dstCy = (outH - 1) / 2
+  const cosA = Math.cos(-rad)
+  const sinA = Math.sin(-rad)
+
+  for (let y = 0; y < outH; y++) {
+    const dy = y - dstCy
+    const row = y * outW
+    for (let x = 0; x < outW; x++) {
+      const dx = x - dstCx
+      const sx = srcCx + dx * cosA - dy * sinA
+      const sy = srcCy + dx * sinA + dy * cosA
+      if (sx < -1 || sx > width || sy < -1 || sy > height) {
+        out[row + x] = HOLE
+      } else {
+        out[row + x] = sampleMaskBSpline(src, width, height, sx, sy) >= 0.5 ? PAPER : HOLE
+      }
+    }
+  }
+  return { mask: out, width: outW, height: outH }
+}
+
 export interface RotationOrigin {
   baseMask: Uint8Array
   width: number
@@ -1783,6 +1884,42 @@ export class RotationOriginTracker {
       rotateMask(mask, width, height, totalAngle)
     }
     return { baseMask, width, height, totalAngle }
+  }
+
+  /**
+   * 支持动态画布扩展的连续旋转：始终基于未旋转原图按 1:1 原始像素尺寸旋转，
+   * 边角超出时自动扩展画布容纳，转回 90°/180°/360° 时自动回到原画布尺寸。
+   */
+  applyIncrementalExpanded(
+    mask: Uint8Array,
+    width: number,
+    height: number,
+    deltaAngleDeg: number,
+    currentKey: string | null,
+  ): { mask: Uint8Array; width: number; height: number; origin: RotationOrigin } {
+    const existing = currentKey ? this.cache.get(currentKey) : undefined
+    let baseMask: Uint8Array
+    let baseW: number
+    let baseH: number
+    let totalAngle: number
+
+    if (existing) {
+      baseMask = existing.baseMask
+      baseW = existing.width
+      baseH = existing.height
+      totalAngle = normalizeAngleDeg(existing.totalAngle + deltaAngleDeg)
+    } else {
+      baseMask = new Uint8Array(mask)
+      baseW = width
+      baseH = height
+      totalAngle = normalizeAngleDeg(deltaAngleDeg)
+    }
+
+    const rotated = rotateMaskExpanded(baseMask, baseW, baseH, totalAngle)
+    return {
+      ...rotated,
+      origin: { baseMask, width: baseW, height: baseH, totalAngle },
+    }
   }
 
   record(nextKey: string, origin: RotationOrigin): void {
