@@ -65,6 +65,18 @@ class BridgeStage(Stage):
                 thickness = max(2, int(np.ceil(req.minWidthPx)))
                 cv2.line(out, (x,y), (ax,ay), 1, thickness, cv2.LINE_8)
                 bridges.append(Bridge(x1=x,y1=y,x2=ax,y2=ay,width=thickness))
+            # A tie in nearest-anchor search otherwise favours the left edge.
+            # Reflect only a symmetric input, never the artwork on an asymmetric one.
+            if np.array_equal(mask, mask[:, ::-1]):
+                out = out | out[:, ::-1]
+                right = mask.shape[1] - 1
+                lines = {frozenset(((b.x1, b.y1), (b.x2, b.y2))) for b in bridges}
+                for b in tuple(bridges):
+                    mirror = frozenset(((right - b.x1, b.y1), (right - b.x2, b.y2)))
+                    if mirror not in lines:
+                        bridges.append(Bridge(x1=right-b.x1, y1=b.y1,
+                                              x2=right-b.x2, y2=b.y2, width=b.width))
+                        lines.add(mirror)
             mask = out.astype(bool)
         report = analyze_mask(mask, req.minWidthPx)
         report.bridges = bridges

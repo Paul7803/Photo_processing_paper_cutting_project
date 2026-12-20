@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
+  publicDir: '../传统剪纸素材库',
   plugins: [react(), tailwindcss()],
   build: {
     rolldownOptions: {

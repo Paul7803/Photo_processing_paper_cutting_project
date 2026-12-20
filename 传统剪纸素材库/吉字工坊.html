@@ -1,0 +1,22 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>吉字工坊 · 花样簿</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f0e7;color:#352923;font:16px/1.6 system-ui;--ink:#a42226}header,main{max-width:1290px;margin:auto;padding:18px 4vw}header,footer,.line{display:flex;justify-content:space-between;align-items:center;gap:10px}header{border-bottom:1px solid #d9cec0}a{color:var(--ink);text-decoration:none}h1,h2,big{font-family:STSong,serif;margin:0;letter-spacing:.1em}h1{font-size:25px}h2{font-size:22px}main{display:grid;grid-template-columns:minmax(0,1fr) 355px;gap:4vw}article{text-align:center;align-self:start;position:sticky;top:12px}canvas{width:100%;max-width:72vh;display:block;margin:auto;filter:drop-shadow(1px 2px 1px #62171725)}aside{background:#fffdf8;border:1px solid #e8ded1;padding:24px;border-radius:8px}button{font:inherit;color:inherit;border:1px solid #ddd1c1;border-radius:5px;background:transparent;padding:7px 10px;cursor:pointer}button:hover,button[aria-pressed=true]{background:#faeae4;border-color:var(--ink);color:var(--ink)}button:disabled{opacity:.4;cursor:default}section{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}#letters button{font: bold 32px STSong,serif}label{display:block;margin:16px 0 6px;font-weight:600;font-size:14px}small,p,output{font-size:13px;color:#796b5c}footer{margin-top:22px}footer button{flex:1}#png{background:var(--ink);color:white}#cuts{grid-template-columns:repeat(2,1fr)}p{margin-bottom:0}article .line{max-width:650px;margin:auto}#sets button{padding:4px;font-size:14px}#sets{margin-top:10px}input{accent-color:var(--ink)}@media(max-width:850px){main{display:block}article{position:static}canvas{max-width:52vh}aside{margin-top:15px}h1{font-size:20px}header{font-size:14px}}
+#letters{grid-template-columns:repeat(5,1fr)}#flowers,#suns{grid-template-columns:repeat(2,1fr)}#letters button{padding:5px 0}label{margin-top:10px}button{padding:5px}#sealBox[hidden],label[hidden]{display:none}
+</style>
+<header><h1>吉字工坊</h1><a href="打开图册.html">← 返回花样簿</a></header>
+<main><article><div class="line"><h2 id="title"></h2><button id="undo">撤销</button></div><canvas width="2048" height="2048" aria-label="剪纸效果预览"></canvas><output id="status" aria-live="polite"></output></article>
+<aside><h2>选字制花</h2><label>一 · 选字</label><section id="letters"></section>
+<label id="sealBox" hidden><input id="seal" type="checkbox"> <span id="sealName"></span></label>
+<div id="sunBox" hidden><label>日字窗心</label><section id="suns"></section></div>
+<label>二 · 套用整幅样式</label><section id="sets"></section>
+<label>三 · 笔画内刻</label><section id="cuts"></section>
+<label>四 · 围花</label><section id="flowers"></section>
+<label>五 · 外沿</label><section id="edges"></section>
+<label><input type="checkbox" id="inlay"> <span id="variant"></span></label>
+<label><input id="link" type="checkbox" checked> 自动连接悬空部件</label>
+<small id="tip"></small>
+<footer><button id="svg">保存 SVG</button><button id="png">透明 PNG</button></footer>
+<p>PNG 为 2048 × 2048。SVG 由同一画面描出实心轮廓。连通检查基于像素，缩放实剪前请复核细线和接点。</p>
+</aside></main>
+<script src="glyph-engine.js"></script><script src="吉字工坊.js"></script></html>

@@ -124,3 +124,18 @@ def test_traditional_photo_matches_algorithm():
         assert mask.shape == (1024, 1024)
         assert mask.sum() == expected.sum() > 0
         np.testing.assert_array_equal(mask[192:832, 32:992], expected)
+
+
+def test_bridge_pairs_equal_distance_connections_on_symmetric_paper():
+    for width in (99, 100):
+        mask = np.zeros((80, width), bool)
+        mask[5:15, 5:-5] = True
+        mask[30:40, 20:-20] = True
+        response = client.post('/api/manufact/bridge', json={
+            'maskDataUrl': encode_mask(mask), 'minWidthPx': 4,
+        }).json()
+        out = decode_mask(response['maskDataUrl'])
+        assert np.array_equal(out, out[:, ::-1])
+        assert out[22, 20] and out[22, -21]
+        assert len(response['report']['bridges']) == 2
+        assert response['report']['nComponents'] == 1

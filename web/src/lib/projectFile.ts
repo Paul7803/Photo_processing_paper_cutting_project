@@ -2,6 +2,7 @@
  * 工程文件（.papercut.json）的序列化、校验与解析。
  * 与导出页导出的 Project JSON 一一对应，导入后可直接恢复到工作台继续编辑。
  */
+import { parseArt } from './motifs'
 import {
   createEmptyProject,
   DEFAULT_PAPER_COLOR,
@@ -45,6 +46,7 @@ function normalizeLayer(raw: unknown, index: number, seen: Set<string>): Layer |
       : DEFAULT_PAPER_COLOR
   return {
     layerId,
+    artwork: parseArt(raw.artwork),
     name: typeof raw.name === 'string' ? raw.name : '',
     zDepth: finiteNumber(raw.zDepth, index),
     paperColor,
@@ -159,7 +161,7 @@ export function normalizeProject(raw: unknown, options: NormalizeProjectOptions 
   const base = createEmptyProject()
   const metaRaw = isRecord(raw.meta) ? raw.meta : {}
   const sourceRaw = isRecord(metaRaw.source) ? metaRaw.source : {}
-  const sourceKind = SOURCE_KINDS.includes(sourceRaw.kind as SourceKind)
+  const sourceKind = sourceRaw.kind === 'design' ? 'design' : SOURCE_KINDS.includes(sourceRaw.kind as SourceKind)
     ? (sourceRaw.kind as SourceKind)
     : base.meta.source.kind
   const canvasRaw = isRecord(raw.canvas) ? raw.canvas : {}
