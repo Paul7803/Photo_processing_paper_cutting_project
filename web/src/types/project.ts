@@ -72,6 +72,8 @@ export interface PhotoGuide {
   x: number
   y: number
   kind: 'keep' | 'remove' | 'eye'
+  radius?: number
+  path?: [number, number][]
 }
 
 export interface TransformParams {

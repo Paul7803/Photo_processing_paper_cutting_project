@@ -40,16 +40,20 @@ def silhouette(rgb, tolerance, fill):
     return fill_holes(mask) if fill else mask.astype(bool)
 
 
+def photo_input(image_data_url):
+    rgb = decode_image(image_data_url)
+    h, w = rgb.shape[:2]
+    scale = (CANVAS_SIZE - 64) / max(h, w)
+    return cv2.resize(rgb, (max(1, round(w*scale)), max(1, round(h*scale))), interpolation=cv2.INTER_AREA)
+
+
 class PhotoTransformStage(Stage):
     name = 'transform.photo'
     owner = '输入端'
     implemented = True
     description = '花鸟与建筑剪纸 / 传统剪纸 / 简单背景剪影 / Canny 线稿，等比例缩放与细节控制'
     def run(self, req):
-        rgb = decode_image(req.imageDataUrl)
-        h, w = rgb.shape[:2]
-        scale = (CANVAS_SIZE - 64) / max(h, w)
-        rgb = cv2.resize(rgb, (max(1, round(w*scale)), max(1, round(h*scale))), interpolation=cv2.INTER_AREA)
+        rgb = photo_input(req.imageDataUrl)
         p = req.params
         if p.mode in ('feather', 'architecture'):
             mask = draft(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), p)

@@ -169,3 +169,26 @@ def test_simplification_reduces_roof_texture_without_filling_large_window():
     assert simple[roof].mean() > .95
     assert simple[roof].mean() > original[roof].mean()
     assert not simple[650, 512]
+
+
+def test_preview_strokes_overlap_and_match_segmentation():
+    from app.core.papercut.subject import segment
+    from app.stages.transform_photo import photo_input
+
+    image = encode_rgba(photo())
+    guides = [
+        dict(kind='keep', x=.2, y=.5, path=[[.7, .5]], radius=.035),
+        dict(kind='remove', x=.45, y=.45, path=[[.45, .55]], radius=.012),
+    ]
+    payload = dict(imageDataUrl=image, params=dict(mode='architecture', guides=guides))
+    url = '/api/transform/photo/subject'
+    result = client.post(url, json=payload)
+    assert result.status_code == 200 and not result.json()['empty']
+    mask = segment(cv2.cvtColor(photo_input(image), cv2.COLOR_RGB2BGR), True,
+                   [PhotoGuide(**g) for g in guides])
+    from app.core.mask import decode_image
+    overlay = decode_image(result.json()['overlay'])
+    np.testing.assert_array_equal(overlay[:, :, 0] < 128, mask > 0)
+    assert mask[330, 300] and mask[330, 580] and not mask[330, 432]
+    guides[0]['path'] = [[1.1, .5]]
+    assert client.post(url, json=payload).status_code == 422

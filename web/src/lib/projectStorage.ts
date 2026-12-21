@@ -56,6 +56,13 @@ function normalizeParams(raw: unknown): TransformParams {
           x: finiteNumber(g.x, 0),
           y: finiteNumber(g.y, 0),
           kind: g.kind as PhotoGuide['kind'],
+          ...(typeof g.radius === 'number' && g.radius > 0 && g.radius <= .1 ? {
+            radius: g.radius,
+            path: Array.isArray(g.path) ? g.path.slice(0, 512).filter(
+              (p): p is [number, number] => Array.isArray(p) && p.length === 2 &&
+                p.every(v => Number.isFinite(v) && v >= 0 && v <= 1),
+            ) : [],
+          } : {}),
         }))
     : base.guides
   const pick = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T =>

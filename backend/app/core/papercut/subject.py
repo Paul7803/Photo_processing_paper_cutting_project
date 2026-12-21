@@ -28,7 +28,7 @@ def gradient(bgr):
     return np.sqrt(np.sum(dx * dx + dy * dy, axis=2))
 
 
-def _main_region(mask, points):
+def _main_region(mask, selected=None):
     """Keep the large central subject and any components explicitly selected."""
     count, labels, stats, centers = cv2.connectedComponentsWithStats(mask, connectivity=8)
     if count == 1:
@@ -37,9 +37,8 @@ def _main_region(mask, points):
     distance2 = np.sum((centers[1:] / [w, h] - .5) ** 2, axis=1)
     scores = stats[1:, cv2.CC_STAT_AREA] * np.exp(-3 * distance2)
     keep = np.zeros(count, np.uint8)
-    for x, y, kind in points:
-        if kind == 'keep':
-            keep[labels[y, x]] = 1
+    if selected is not None:
+        keep[labels[selected]] = 1
     keep[0] = 0
     if not keep.any():
         keep[1 + np.argmax(scores)] = 1
@@ -57,7 +56,7 @@ def _seed(bgr, architecture):
             side[indices[0]:indices[-1]] = 1
     padded = np.pad(edges, 1)
     cv2.floodFill(padded, None, (0, 0), 2, flags=4)
-    return _main_region(np.uint8(padded[1:-1, 1:-1] != 2), [])
+    return _main_region(np.uint8(padded[1:-1, 1:-1] != 2))
 
 
 def _pixels(guides, w, h):
@@ -78,7 +77,6 @@ def segment(bgr, architecture, guides, extraction="auto"):
     size = (max(1, round(w * scale)), max(1, round(h * scale)))
     small = cv2.resize(bgr, size, interpolation=cv2.INTER_AREA)
     mask = np.uint8(cv2.resize(seed * 255, size, interpolation=cv2.INTER_AREA) > 127)
-    points = _pixels(guides, *size)
     radius = 18 if architecture else 34
     labels = np.where(mask, cv2.GC_PR_FGD, cv2.GC_PR_BGD).astype(np.uint8)
     labels[cv2.erode(mask, disk(9)) > 0] = cv2.GC_FGD
@@ -90,19 +88,31 @@ def segment(bgr, architecture, guides, extraction="auto"):
         mx, my = max(1, round(size[0] * .09)), max(1, round(size[1] * .09))
         labels.fill(cv2.GC_BGD)
         labels[my:-my, mx:-mx] = cv2.GC_PR_FGD
-    # Loosen hard seeds around corrections, then enforce every user mark.
-    for x, y, kind in points:
-        value = cv2.GC_PR_BGD if kind == 'remove' else cv2.GC_PR_FGD
-        cv2.circle(labels, (x, y), 24, value, -1)
-    for x, y, kind in points:
-        value = cv2.GC_BGD if kind == 'remove' else cv2.GC_FGD
-        cv2.circle(labels, (x, y), 5, value, -1)
+    # Paint soft search bands first, then hard constraints in stroke order.
+    # A later stroke can overwrite part of an earlier one.
+    selected = np.zeros_like(mask)
+    for soft in (True, False):
+        for guide in guides:
+            coords = np.array([(guide.x, guide.y), *guide.path])
+            line = np.rint(coords * (np.array(size) - 1)).astype(np.int32)
+            r = max(1, round(guide.radius * max(size))) if guide.radius else 5
+            if soft:
+                r += 19 if guide.radius is None else min(12, r + 3)
+            keep = int(guide.kind == 'keep')
+            def paint(target, value):
+                if len(line) == 1:
+                    cv2.circle(target, tuple(line[0]), r, value, -1)
+                else:
+                    cv2.polylines(target, [line], False, value, 2*r)
+            paint(labels, keep + (2 if soft else 0))
+            if not soft:
+                paint(selected, keep)
     # GrabCut's colour models need at least five samples of either class.
     n = np.count_nonzero(labels % 2)
     if min(n, labels.size - n) >= 5 and np.any(labels >= 2):
         cv2.setRNGSeed(10)
         cv2.grabCut(small, labels, None, None, None, 3, cv2.GC_INIT_WITH_MASK)
-    mask = _main_region(labels % 2, points)
+    mask = _main_region(labels % 2, selected > 0)
     return np.uint8(cv2.resize(mask * 255, (w, h)) > 127)
 
 

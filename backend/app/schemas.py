@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -25,12 +25,17 @@ class LayerModel(BaseModel):
     visible: bool = True
 
 
+Unit = Annotated[float, Field(ge=0, le=1)]
+
+
 class PhotoGuide(BaseModel):
     """位置按原图宽高归一化，避免预览缩放影响分割。"""
 
     x: float = Field(ge=0, le=1)
     y: float = Field(ge=0, le=1)
     kind: Literal["keep", "remove", "eye"]
+    radius: float | None = Field(None, gt=0, le=.1)  # fraction of longer side
+    path: list[tuple[Unit, Unit]] = Field(default_factory=list, max_length=512)
 
 
 class TransformParams(BaseModel):
