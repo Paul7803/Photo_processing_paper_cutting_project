@@ -136,7 +136,7 @@ export function DesignStudio({ mode, tabs, onUse, disabled, onEdit, submitLabel 
   const glyphName = hasSeal && seal ? sealName : options.letter[letter]
   const decoration = options.flower[flower] + options.edge[edge]
   const title = glyph.zhuan
-    ? `圆篆 · ${glyphName} · ${decoration}`
+    ? `圆韵 · ${glyphName} · ${decoration}`
     : sets[letter][active]?.[0] ?? `${glyphName} · ${decoration}`
   const choices = (field: Field, label: string) => (
     <fieldset>
@@ -185,7 +185,7 @@ export function DesignStudio({ mode, tabs, onUse, disabled, onEdit, submitLabel 
             <button className={chip} aria-pressed={!glyph.zhuan && !(hasSeal && seal)}
               onClick={() => update({ zhuan: false, seal: false })}>原版</button>
             <button className={chip} aria-pressed={!!glyph.zhuan}
-              onClick={() => update({ zhuan: true, seal: false })}>圆篆</button>
+              onClick={() => update({ zhuan: true, seal: false })}>圆韵</button>
             {hasSeal && <button className={chip} aria-pressed={!glyph.zhuan && seal}
               onClick={() => update({ zhuan: false, seal: true })}>{sealName}</button>}
           </div>
