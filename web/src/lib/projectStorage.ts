@@ -88,6 +88,7 @@ function normalizeParams(raw: unknown): TransformParams {
     extraction: pick(raw.extraction, ['auto', 'center', 'whole'] as const, base.extraction),
     ornament: finiteNumber(raw.ornament, base.ornament),
     mirror: pick(raw.mirror, ['none', 'left', 'right'] as const, base.mirror),
+    simplifyArchitecture: typeof raw.simplifyArchitecture === 'boolean' ? raw.simplifyArchitecture : base.simplifyArchitecture,
     joinNearby: typeof raw.joinNearby === 'boolean' ? raw.joinNearby : base.joinNearby,
     photoFrame: pick(raw.photoFrame, ['none', 'circle', 'double'] as const, base.photoFrame),
     crescents: typeof raw.crescents === 'boolean' ? raw.crescents : base.crescents,

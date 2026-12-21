@@ -86,6 +86,7 @@ export interface TransformParams {
   extraction: 'auto' | 'center' | 'whole'
   ornament: number
   mirror: 'none' | 'left' | 'right'
+  simplifyArchitecture: boolean
   joinNearby: boolean
   photoFrame: 'none' | 'circle' | 'double'
   crescents: boolean
@@ -216,7 +217,7 @@ export function createEmptyProject(name = '未命名剪纸'): Project {
 export function defaultTransformParams(): TransformParams {
   return {
     mode: 'traditional', crescents: true, guides: [], centerSubject: true,
-    extraction: 'auto', ornament: 0.55, mirror: 'none', joinNearby: true, photoFrame: 'none',
+    extraction: 'auto', ornament: 0.55, mirror: 'none', simplifyArchitecture: true, joinNearby: true, photoFrame: 'none',
     backgroundTolerance: 0.3, fillHoles: true, frame: 'none',
     glyphPolarity: 'relief', glyphCarving: 'none', glyphPattern: 'none', glyphConnect: true,
     detail: 0.5, lineWidth: 1, hollowRatio: 0.3, nLayers: 1,

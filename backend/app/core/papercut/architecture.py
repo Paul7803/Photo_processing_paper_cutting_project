@@ -5,14 +5,55 @@ import numpy as np
 from .subject import Subject, blur, disk, gradient, smooth
 
 
-def engrave(subject: Subject, detail: float):
+def _simplified(light, chroma, foreground, core, detail):
+    """Work at the normalised 940 px subject scale. Preserve the silhouette."""
+    # Pool tile highlights before deciding which surfaces should stay solid.
+    value = blur(light, 4.6 - 3.4 * detail)
+    low = blur(value, 18)
+    shadow = np.clip((np.median(value[core]) - value) / 65, -1, 1)
+    score = (low - value) / 34 + 1.12 * shadow
+    mass = np.uint8(score > .18 - .3 * detail)
+    # Fill moderate highlights surrounded by dark material, but leave
+    # brighter window openings and light facades alone.
+    neutral = np.linalg.norm(chroma - 128, axis=2) < 17
+    mass[neutral & (value - low < 38) & (value < 144 - 24 * detail) & (low < 130 - 16 * detail)] = 1
+    radius = round(7 - 5 * detail)
+    mass = cv2.morphologyEx(mass, cv2.MORPH_CLOSE, disk(radius))
+    mass = cv2.morphologyEx(mass, cv2.MORPH_OPEN, disk(radius - 1))
+
+    # In pale stonework, keep aligned runs of shadow across interruptions
+    # instead of drawing each highlight and each short railing separately.
+    pale = (low > 178) & core
+    valleys = np.uint8((low - blur(light, 2) > 16 - 10 * detail) & pale)
+    beams = np.zeros_like(foreground)
+    for horizontal in (True, False):
+        def bar(length):
+            return np.ones((1, length) if horizontal else (length, 1), np.uint8)
+        run = cv2.morphologyEx(valleys, cv2.MORPH_CLOSE, bar(23))
+        run = cv2.morphologyEx(run, cv2.MORPH_OPEN, bar(round(45 - 26 * detail)*2+1))
+        beams |= run
+    mass[pale] = beams[pale]
+    segments = cv2.createLineSegmentDetector().detect(blur(light, 1.4).astype(np.uint8))[0]
+    if segments is not None:
+        for x, y, u, v in segments[:, 0, :]:
+            if np.hypot(u-x, v-y) > 76 - 48 * detail:
+                cv2.line(mass, (round(x), round(y)), (round(u), round(v)), 1, 4)
+    ink = (foreground != 0) & (~core | (mass != 0))
+    return smooth(ink, 2.2 - detail, .46)
+
+
+def engrave(subject: Subject, detail: float, simplify=True):
     bgr, foreground = subject.bgr, subject.mask
     core = cv2.erode(foreground, disk(6)) > 0
     if not core.any():
         return foreground
     # Normalise local contrast to recover both roof tiles in shadow and light
     # façades. Keep a small global term to retain the main shadow masses.
-    light = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.float32)
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    light = lab[:, :, 0]
+    if simplify:
+        chroma = blur(lab[:, :, 1:], 4)
+        return _simplified(light, chroma, foreground, core, detail)
     light = blur(light, 2.35 - 1.6 * detail)
     low = blur(light, 12)
     deviation = np.sqrt(np.maximum(blur(light * light, 12) - low * low, 1))

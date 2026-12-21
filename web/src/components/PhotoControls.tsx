@@ -24,6 +24,15 @@ export function PhotoControls({ params, setParam }: Props) {
       </label>
       <Slider label="细节层级" value={params.detail} min={0} max={1} step={0.05}
         onChange={v => setParam('detail', v)} format={percent} />
+      {params.mode === 'architecture' && (
+        <label className="flex items-start gap-2 text-xs">
+          <input className="mt-0.5" type="checkbox" checked={params.simplifyArchitecture}
+            onChange={e => setParam('simplifyArchitecture', e.target.checked)} />
+          <span>简化纹理
+            <span className="mt-1 block text-[11px] text-[#b9aba0]">合并屋面碎孔，保留长线。调低细节可进一步简化。</span>
+          </span>
+        </label>
+      )}
       {params.mode === 'feather' ? (
         <Slider label="羽纹密度" value={params.ornament} min={0} max={1} step={0.05}
           onChange={v => setParam('ornament', v)} format={v => v ? percent(v) : '关闭'} />

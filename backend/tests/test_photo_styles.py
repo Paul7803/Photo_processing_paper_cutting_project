@@ -135,18 +135,37 @@ def test_frame_meets_subject_and_has_a_margin(style):
 
 
 @pytest.mark.parametrize('mirror', ['left', 'right'])
-def test_mirror_with_frame_preserves_symmetry_and_separate_beam(mirror):
+@pytest.mark.parametrize('simplify', [False, True])
+def test_mirror_with_frame_preserves_symmetry_and_separate_beam(mirror, simplify):
     rgba = np.full((160, 220, 4), 255, np.uint8)
     rgba[25:135, 48:166, :3] = 30
     rgba[50:120:10, 66:156, :3] = 245
     rgba[60:130, 78:145:14, :3] = 240
-    before = generate(rgba, mode='architecture', mirror=mirror)
-    out = generate(rgba, mode='architecture', mirror=mirror, photoFrame='double')
+    before = generate(rgba, mode='architecture', simplifyArchitecture=simplify, mirror=mirror)
+    out = generate(rgba, mode='architecture', simplifyArchitecture=simplify, mirror=mirror, photoFrame='double')
     np.testing.assert_array_equal(out, np.fliplr(out))
     # This isolated beam is farther from the façade than the 23 px bridge
     # budget. The frame should meet the façade, without inventing a column.
     count, labels = cv2.connectedComponents(np.uint8(before), connectivity=4)
+    if simplify:
+        # The simplified relief merges the thin grid into the wall before framing.
+        assert count == cv2.connectedComponents(np.uint8(out), connectivity=4)[0] == 2
+        return
     assert count == 3
     distance = cv2.distanceTransform(np.uint8(labels != 1), cv2.DIST_L2, 5)
     assert distance[labels == 2].min() > 23
     assert cv2.connectedComponents(np.uint8(out), connectivity=4)[0] == count
+
+
+def test_simplification_reduces_roof_texture_without_filling_large_window():
+    image = np.full((240, 320, 4), 255, np.uint8)
+    image[25:215, 35:285, :3] = 72
+    for x in range(60, 260, 12):
+        image[40:100, x:x+4, :3] = 125
+    image[124:190, 130:190, :3] = 245
+    original = generate(image, mode='architecture', simplifyArchitecture=False)
+    simple = generate(image, mode='architecture')
+    roof = np.s_[270:420, 200:820]
+    assert simple[roof].mean() > .95
+    assert simple[roof].mean() > original[roof].mean()
+    assert not simple[650, 512]

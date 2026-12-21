@@ -48,6 +48,7 @@ class TransformParams(BaseModel):
     extraction: Literal["auto", "center", "whole"] = "auto"
     ornament: float = Field(.55, ge=0, le=1)
     mirror: Literal["none", "left", "right"] = "none"
+    simplifyArchitecture: bool = True
     joinNearby: bool = True
     photoFrame: Literal["none", "circle", "double"] = "none"
     detail: float = Field(0.5, ge=0.0, le=1.0, description="细节层级")

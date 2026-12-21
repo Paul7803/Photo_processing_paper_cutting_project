@@ -25,7 +25,7 @@ def draft(bgr: np.ndarray, params: TransformParams):
         if not (0 <= x < w and 0 <= y < h and subject.mask[y, x]):
             raise HTTPException(422, '点睛标记在主体外，请删除后点在鸟眼中心，或先用“保留”找回鸟头')
     if building:
-        ink = architecture.engrave(subject, params.detail)
+        ink = architecture.engrave(subject, params.detail, params.simplifyArchitecture)
         ink = clean(ink, max(30, round(ink.size * (.00025 - .00021 * params.detail))), 45)
     else:
         ink = feathers.engrave(subject, params.detail, params.ornament)
