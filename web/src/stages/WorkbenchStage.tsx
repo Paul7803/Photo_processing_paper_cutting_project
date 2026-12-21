@@ -17,7 +17,12 @@ import {
 import { api } from '../api/client'
 import { MaskCanvas, type MaskCanvasHandle } from '../canvas/MaskCanvas'
 import { foldActiveAnchor, type StampPattern } from '../canvas/maskOps'
-import { createPaperShapeMask } from '../canvas/paperShapes'
+import {
+  createPaperShapeMask,
+  getPaperShape,
+  PAPER_SHAPES,
+  type PaperShapeId,
+} from '../canvas/paperShapes'
 import {
   TOOL_GROUPS,
   TOOLS,
@@ -129,8 +134,28 @@ export function WorkbenchStage({
   const [editing, edit] = useState(false)
   const [minWidth, setMinWidth] = useState(6)
   const [dockExpanded, setDockExpanded] = useState(true)
+  const [blankMenuOpen, setBlankMenuOpen] = useState(false)
   const [renamingActive, setRenamingActive] = useState(false)
   const [activeNameDraft, setActiveNameDraft] = useState('')
+  const blankMenuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!blankMenuOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (blankMenuRef.current && !blankMenuRef.current.contains(e.target as Node)) {
+        setBlankMenuOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBlankMenuOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [blankMenuOpen])
 
   // 切换工作台作品时清理上一张作品的未提交草稿与编辑态
   useEffect(() => {
@@ -141,16 +166,17 @@ export function WorkbenchStage({
     setRenamingActive(false)
   }, [activeProjectId])
 
-  const quickAddBlankPaper = () => {
-    const buf = createPaperShapeMask('circle', CANVAS_SIZE, { scale: 0.84 })
+  const quickAddBlankPaper = (shapeId: PaperShapeId = 'square') => {
+    const shape = getPaperShape(shapeId)
+    const buf = createPaperShapeMask(shapeId, CANVAS_SIZE, { scale: 0.84 })
     addWork({
-      name: '圆形纸稿',
-      source: { kind: 'scratch', value: 'circle' },
+      name: `${shape.label}纸稿`,
+      source: { kind: 'scratch', value: shapeId },
       fold: defaultFoldState(),
       layers: [
         {
           layerId: 'layer_0',
-          name: '圆形',
+          name: shape.label,
           zDepth: 0,
           paperColor: DEFAULT_PAPER_COLOR,
           lightIntensity: 1,
@@ -158,8 +184,14 @@ export function WorkbenchStage({
           visible: true,
         },
       ],
-      op: { tool: 'input.scratch', label: '快捷新建空白圆纸', params: { shape: 'circle' }, stubbed: false },
+      op: {
+        tool: 'input.scratch',
+        label: `快捷新建空白${shape.label}纸`,
+        params: { shape: shapeId },
+        stubbed: false,
+      },
     })
+    setBlankMenuOpen(false)
   }
 
   const submitActiveRename = () => {
@@ -532,10 +564,17 @@ export function WorkbenchStage({
             </button>
             <button
               type="button"
-              onClick={quickAddBlankPaper}
+              onClick={() => quickAddBlankPaper('square')}
               className="rounded-full border border-[#ffe0c0]/20 bg-white/10 px-2.5 py-1 text-[11px] text-[#ffebd0] transition hover:bg-white/16"
             >
-              空白圆纸开剪
+              空白方纸
+            </button>
+            <button
+              type="button"
+              onClick={() => quickAddBlankPaper('circle')}
+              className="rounded-full border border-[#ffe0c0]/20 bg-white/10 px-2.5 py-1 text-[11px] text-[#ffebd0] transition hover:bg-white/16"
+            >
+              空白圆纸
             </button>
           </div>
         )}
@@ -745,13 +784,56 @@ export function WorkbenchStage({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={quickAddBlankPaper}
-                    title="直接在桌面新建一张空白圆形红纸"
+                    onClick={() => quickAddBlankPaper('square')}
+                    title="直接在桌面新建一张空白正方形红纸"
                     className="inline-flex items-center gap-1 rounded-md border border-[#ffe0c0]/15 bg-white/8 px-2 py-0.5 text-[10.5px] text-[#f2e9dc] hover:bg-white/15"
                   >
                     <FilePlus2 className="h-3 w-3 text-[#f5b95b]" />
-                    空白圆纸
+                    空白方纸
                   </button>
+                  <div ref={blankMenuRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setBlankMenuOpen((v) => !v)}
+                      title="选择更多基础纸型（圆形、菱形斗方、折扇、梅花等）"
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] transition ${
+                        blankMenuOpen
+                          ? 'border-[#f5b95b]/60 bg-[#f5b95b]/16 text-[#ffe7b8]'
+                          : 'border-[#ffe0c0]/15 bg-white/8 text-[#f2e9dc] hover:bg-white/15'
+                      }`}
+                    >
+                      更多纸型
+                      <ChevronUp className={`h-3 w-3 transition ${blankMenuOpen ? 'rotate-180' : ''}`} />
+                    </button>
+                    {blankMenuOpen && (
+                      <div className="absolute bottom-7 right-0 z-40 w-64 rounded-xl border border-[#ffe0c0]/20 bg-[#18120f]/96 p-2 shadow-[0_16px_42px_rgba(0,0,0,0.72)] backdrop-blur-xl">
+                        <div className="mb-1.5 px-1 text-[10.5px] text-[#c9b7a3]">
+                          一键添加空白红纸到工作台：
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {PAPER_SHAPES.map((shape) => (
+                            <button
+                              key={shape.id}
+                              type="button"
+                              onClick={() => quickAddBlankPaper(shape.id)}
+                              className="flex items-center gap-2 rounded-lg border border-[#ffe0c0]/12 bg-white/[0.04] px-2 py-1.5 text-left transition hover:border-[#f5b95b]/55 hover:bg-white/[0.1]"
+                            >
+                              <svg
+                                viewBox="0 0 100 100"
+                                className="h-6 w-6 shrink-0 rounded bg-[#f5efe6] p-0.5"
+                                aria-hidden="true"
+                              >
+                                <path d={shape.iconPath} fill={DEFAULT_PAPER_COLOR} />
+                              </svg>
+                              <span className="truncate text-[11px] text-[#fff2e2]">
+                                {shape.label}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={() => startNewWork({ returnTarget: null })}
@@ -840,7 +922,7 @@ export function WorkbenchStage({
 
                 {projects.length === 0 && (
                   <div className="flex w-full items-center justify-center rounded-xl border border-dashed border-[#ffe0c0]/15 py-2.5 text-[11px] text-[#a3968a]">
-                    尚无处理中剪纸，可点击上方「空白圆纸」或「新建剪纸」开始创作
+                    尚无处理中剪纸，可点击上方「空白方纸」「更多纸型」或「新建剪纸」开始创作
                   </div>
                 )}
               </div>
