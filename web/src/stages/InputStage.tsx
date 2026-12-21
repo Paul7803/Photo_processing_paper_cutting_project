@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   createPaperShapeMask,
   getPaperShape,
@@ -59,17 +59,16 @@ const GLYPH_PATTERN_OPTIONS: { value: GlyphPattern; label: string }[] = [
 
 const GLYPH_PRESET_CHARS = ['福', '喜', '囍', '春', '寿', '家']
 
-function glyphCacheKey(text: string, font: string, params: TransformParams): string {
-  return JSON.stringify([
-    text,
-    font,
-    params.frame,
-    params.glyphPolarity,
-    params.glyphCarving,
-    params.glyphPattern,
-    params.glyphConnect,
-    params.lineWidth,
-  ])
+function PaperPreview({ result }: { result: TransformResponse }) {
+  const layer = result.layers[0]
+  return (
+    <div className="relative min-h-36 flex-1">
+      <div className="absolute inset-0 flex items-center justify-center">
+        <MaskPreview fitInk dataUrl={layer.maskDataUrl} color={layer.paperColor}
+          className="max-h-full max-w-full rounded-md p-3" />
+      </div>
+    </div>
+  )
 }
 
 const KINDS: { id: SourceKind | StudioMode; label: string; hint: string }[] = [
@@ -157,23 +156,10 @@ export function InputStage() {
   const selectedShape = getPaperShape(scratchShape)
   const [reference, setReference] = useState<TransformResponse | null>(null)
   const [compare, setCompare] = useState(false)
-  const [preview, setPreview] = useState<{
-    image: string
-    params: TransformParams
-    result: TransformResponse
-  } | null>(null)
-  const current = preview?.image === imageUrl && preview.params === params ? preview.result : null
   const [glyphFonts, setGlyphFonts] = useState<GlyphFontOption[]>(DEFAULT_GLYPH_FONTS)
   const [glyphFontsUnavailable, setGlyphFontsUnavailable] = useState(false)
-  const [glyphPreview, setGlyphPreview] = useState<{
-    key: string
-    result: TransformResponse
-  } | null>(null)
   const normalizedGlyph = glyph.trim()
   const activeGlyphFont = glyphFonts.some((f) => f.id === glyphFont) ? glyphFont : glyphFonts[0].id
-  const activeGlyphKey = glyphCacheKey(normalizedGlyph, activeGlyphFont, params)
-  const glyphCurrent = glyphPreview?.key === activeGlyphKey ? glyphPreview.result : null
-
   useEffect(() => {
     let cancelled = false
     api
@@ -200,6 +186,68 @@ export function InputStage() {
     }
   }, [setInputDraft])
   const [studio, setStudio] = useState<StudioMode | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const request = useMemo(() => {
+    if (studio) return null
+    if (kind === 'photo' && imageUrl) {
+      return { source: imageUrl, run: (signal: AbortSignal) => api.transformPhoto(imageUrl, params, signal) }
+    }
+    if (kind === 'glyph' && normalizedGlyph) {
+      return { source: normalizedGlyph, run: (signal: AbortSignal) =>
+        api.transformGlyph(normalizedGlyph, activeGlyphFont, params, signal) }
+    }
+    return null
+  }, [studio, kind, imageUrl, normalizedGlyph, activeGlyphFont, params, attempt])
+  const [preview, setPreview] = useState<{
+    request: NonNullable<typeof request>
+    result?: TransformResponse
+    error?: string
+  } | null>(null)
+  const [hidden, setHidden] = useState<typeof request>(null)
+  const current = preview?.request === request ? preview : null
+  useEffect(() => {
+    if (!request) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await request.run(signal)
+        if (signal.aborted) return
+        if (!result.layers.length) throw new Error('未生成剪纸，请调整参数')
+        setPreview({ request, result })
+      } catch (err) {
+        if (!signal.aborted) setPreview({ request, error: err instanceof Error ? err.message : String(err) })
+      }
+    }, 320)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [request])
+
+  const displayed = preview?.request.source === request?.source ? preview?.result : undefined
+  const previewPane = request && hidden !== request && (
+    <div className="flex min-w-0 flex-1 flex-col gap-2">
+      <div className="flex items-center justify-between gap-2 text-xs text-[#c9bcae]">
+        <span role="status" className="truncate">
+          {current?.error ? '预览失败' : !current ? '正在更新预览…' : current.result?.layers[0].name}
+          {kind === 'glyph' && current?.result?.note && ' · ' + current.result.note}
+        </span>
+        <button className="shrink-0" onClick={() => { setHidden(request); setCompare(false) }}>收起</button>
+      </div>
+      {current?.error ? (
+        <div role="alert" className="m-auto text-center text-xs text-rose-200">
+          {current.error}
+          <button className="ml-2 underline" onClick={() => setAttempt(n => n + 1)}>重试</button>
+        </div>
+      ) : displayed && (
+        <div className={'flex min-h-36 flex-1 ' + (current ? '' : 'opacity-50')}>
+          <PaperPreview result={displayed} />
+        </div>
+      )}
+    </div>
+  )
+
   const setKind = (id: SourceKind | StudioMode) => {
     if (id === 'studio' || id === 'gallery') setStudio(id)
     else {
@@ -232,28 +280,26 @@ export function InputStage() {
     }
   }
 
+  const selection = useRef(0)
   const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
+    const id = ++selection.current
     try {
       // Skip the extra JPEG pass for ordinary photos. The backend fits the
       // original to the working canvas, keeping fine architectural lines.
       const imageUrl = await fileToDataUrl(file, 2048)
+      if (selection.current !== id) return
+      setHidden(null)
       setPreview(null)
       setReference(null)
       setCompare(false)
       setError(null)
-      setInputDraft({ imageUrl, imageName: file.name, params: { ...params, guides: [] } })
+      setInputDraft({ imageUrl, imageName: file.name, params: { ...useProject.getState().inputDraft.params, guides: [] } })
     } catch (err) {
-      setError(String(err))
+      if (selection.current === id) setError(String(err))
     }
   }
-
-  const canGenerate =
-    (kind === 'photo' && imageUrl) ||
-    (kind === 'text' && prompt.trim()) ||
-    (kind === 'glyph' && glyph.trim()) ||
-    kind === 'scratch'
 
   const enterDesktop = () => {
     const showcase = useShowcaseStore.getState()
@@ -329,26 +375,12 @@ export function InputStage() {
     enterDesktop()
   }
 
-  const generate = async (previewOnly = false) => {
+  const generate = () => {
+    // Only a completed preview for these exact inputs may enter the workbench.
+    const res = current?.result
+    if (!res) return
     setError(null)
-    setBusy('正在生成剪纸掩码…')
     try {
-      const res =
-        kind === 'photo'
-          ? current ?? await api.transformPhoto(imageUrl, params)
-          : kind === 'text'
-            ? await api.transformText(prompt, params)
-            : glyphCurrent ?? await api.transformGlyph(normalizedGlyph, activeGlyphFont, params)
-
-      if (useProject.getState().inputDraft !== inputDraft) return
-      if (previewOnly) {
-        if (kind === 'photo') {
-          setPreview({ image: imageUrl, params, result: res })
-        } else if (kind === 'glyph') {
-          setGlyphPreview({ key: activeGlyphKey, result: res })
-        }
-        return
-      }
       const sourceValue = kind === 'photo' ? imageUrl : kind === 'text' ? prompt : glyph
       const autoName =
         kind === 'photo'
@@ -373,8 +405,6 @@ export function InputStage() {
       enterDesktop()
     } catch (err) {
       setError(String(err))
-    } finally {
-      setBusy(null)
     }
   }
 
@@ -451,54 +481,43 @@ export function InputStage() {
 
   return (
     <div className="grid h-full grid-cols-[minmax(0,1fr)_306px] gap-4 overflow-auto p-4">
-      <div className="flex min-w-0 flex-col gap-4">
+      <div className={'flex min-w-0 flex-col gap-3 ' + (kind === 'photo' || kind === 'glyph' ? 'self-start' : '')}>
         {tabs}
         <Panel title={KINDS.find((k) => k.id === kind)!.label} className="flex flex-1 flex-col">
           {kind === 'photo' && (
-            <div className="flex flex-1 flex-col gap-3">
-              <input
-                disabled={!!busy}
-                type="file"
-                accept="image/*"
-                onChange={onFile}
-                className="text-xs text-[#a3968a] file:mr-3 file:rounded file:border-0 file:bg-white/10 file:px-3 file:py-1.5 file:text-xs file:text-[#f2e9dc]"
-              />
+            <div className="flex flex-1 flex-col gap-2">
+              <label className="flex min-w-0 cursor-pointer items-center gap-3 self-start max-w-full rounded focus-within:ring-1">
+                <span className="shrink-0 rounded bg-white/10 px-3 py-1.5 text-xs text-[#f2e9dc]">{imageUrl ? '更换照片' : '选择照片'}</span>
+                <span className="truncate text-xs text-[#a3968a]">{imageName}</span>
+                <input
+                  disabled={!!busy}
+                  type="file"
+                  accept="image/*"
+                  onChange={onFile}
+                  className="sr-only"
+                />
+              </label>
               {imageUrl ? (
-                <div className="flex flex-1 flex-wrap gap-3">
-                  {enhanced && compare && reference && preview ? (
+                <div className="flex min-h-[clamp(225px,calc(100vh-370px),420px)] gap-3">
+                  {enhanced && compare && reference && previewPane ? (
                     <div className="flex min-w-0 flex-1 flex-col gap-2">
                       <p className="text-xs text-[#c9bcae]">传统剪纸 · 默认参数</p>
-                      <div className="flex flex-1 items-center justify-center rounded bg-[#f5efe6]">
-                        <MaskPreview dataUrl={reference.layers[0].maskDataUrl} color={reference.layers[0].paperColor}
-                          className="max-h-[clamp(155px,calc(100vh-445px),55vh)] w-full rounded" />
-                      </div>
+                      <PaperPreview result={reference} />
                     </div>
                   ) : enhanced ? (
                     <PhotoMarkers imageUrl={imageUrl} params={params} setParam={setParam} />
                   ) : (
                     <div className="flex min-w-0 flex-1 items-center justify-center rounded bg-[#14110f]">
-                      <img src={imageUrl} alt="输入照片" className="max-h-[clamp(145px,calc(100vh-470px),52vh)] object-contain" />
+                      <img src={imageUrl} alt="输入照片" className="max-h-[clamp(190px,calc(100vh-400px),390px)] object-contain" />
                     </div>
                   )}
-                  {preview && (
-                    <div className="flex min-w-0 flex-1 flex-col gap-2">
-                      <div className="flex items-center justify-between gap-2 text-xs text-[#c9bcae]">
-                        <span>{preview.result.layers[0].name}{!current && ' · 上次预览'}</span>
-                        <button onClick={() => { setPreview(null); setCompare(false) }}>收起</button>
-                      </div>
-                      <div className="flex flex-1 items-center justify-center rounded bg-[#f5efe6]">
-                        <MaskPreview dataUrl={preview.result.layers[0].maskDataUrl}
-                          color={preview.result.layers[0].paperColor} className="max-h-[clamp(155px,calc(100vh-445px),55vh)] w-full rounded" />
-                      </div>
-                    </div>
-                  )}
+                  {previewPane}
                 </div>
               ) : (
                 <div className="flex min-h-40 flex-1 items-center justify-center rounded border border-dashed border-white/10 bg-[#14110f]">
-                  <span className="text-xs text-[#a3968a]">选择照片后可预览剪纸效果</span>
+                  <span className="text-xs text-[#a3968a]">选择照片后自动预览剪纸效果</span>
                 </div>
               )}
-              {imageUrl && <p className="truncate text-xs text-[#a3968a]">已保留：{imageName || '输入图片'}</p>}
             </div>
           )}
 
@@ -515,7 +534,7 @@ export function InputStage() {
           )}
 
           {kind === 'glyph' && (
-            <div className="flex flex-1 flex-col gap-3">
+            <div className="flex min-h-[clamp(295px,calc(100vh-320px),490px)] flex-1 flex-col gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 {GLYPH_PRESET_CHARS.map((c) => (
                   <button
@@ -539,39 +558,8 @@ export function InputStage() {
                 placeholder="输入 1–8 个字符"
                 className="w-full rounded border border-white/10 bg-[#14110f] p-3 text-lg text-[#f2e9dc] outline-none focus:border-[#c8102e]"
               />
-              {glyphPreview ? (
-                <div className="flex min-h-48 flex-1 flex-col gap-2">
-                  <div className="flex items-center justify-between gap-2 text-xs text-[#c9bcae]">
-                    <span className="truncate">
-                      {glyphPreview.result.layers[0].name}
-                      {glyphPreview.result.note && ` · ${glyphPreview.result.note}`}
-                      {!glyphCurrent && ' · 上次预览'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setGlyphPreview(null)}
-                      className="shrink-0 text-[#a3968a] transition hover:text-[#f2e9dc]"
-                    >
-                      收起
-                    </button>
-                  </div>
-                  <div className="flex flex-1 items-center justify-center rounded border border-white/10 bg-[#f5efe6] p-4">
-                    <MaskPreview
-                      dataUrl={glyphPreview.result.layers[0].maskDataUrl}
-                      color={glyphPreview.result.layers[0].paperColor}
-                      className="aspect-square max-h-[clamp(180px,calc(100vh-445px),46vh)] max-w-full rounded"
-                    />
-                  </div>
-                </div>
-              ) : (
-                <div className="flex min-h-48 flex-1 items-center justify-center rounded border border-dashed border-white/10 bg-[#14110f]">
-                  <span className="text-xs text-[#a3968a]">
-                    {normalizedGlyph
-                      ? '调整右侧字形工艺后点击「预览效果」查看剪纸效果'
-                      : '输入汉字后可预览剪纸效果'}
-                  </span>
-                </div>
-              )}
+              {previewPane}
+              {!normalizedGlyph && <p className="text-xs text-[#a3968a]">输入汉字后自动预览</p>}
             </div>
           )}
 
@@ -630,30 +618,10 @@ export function InputStage() {
         {workModeBar}
 
         <div className="flex gap-3">
-          {(kind === 'photo' || kind === 'glyph') && (
-            <button
-              onClick={() => generate(true)}
-              disabled={
-                kind === 'photo'
-                  ? !imageUrl || !!busy || !!current
-                  : !normalizedGlyph || !!busy || !!glyphCurrent
-              }
-              className="rounded-md border border-white/15 px-6 py-2 text-sm hover:bg-white/10 disabled:opacity-40"
-            >
-              {kind === 'photo'
-                ? preview
-                  ? current
-                    ? '预览已更新'
-                    : '更新预览'
-                  : '预览效果'
-                : glyphPreview
-                  ? glyphCurrent
-                    ? '预览已更新'
-                    : '更新预览'
-                  : '预览效果'}
-            </button>
+          {request && hidden === request && (
+            <button onClick={() => setHidden(null)} className="rounded-md border border-white/15 px-4 text-sm">展开预览</button>
           )}
-          {enhanced && preview && preview.params.mode === params.mode && (
+          {enhanced && previewPane && (compare || current?.result) && (
             <button onClick={toggleReference} disabled={!!busy}
               className="rounded-md border border-white/15 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-40">
               {compare ? '返回原图' : '对比传统剪纸'}
@@ -672,7 +640,7 @@ export function InputStage() {
                   : '确定，进入桌面剪纸 →'}
             </button>
           ) : (
-            <button onClick={() => generate()} disabled={!canGenerate || !!busy || kind === 'text'}
+            <button onClick={generate} disabled={!current?.result || !!busy}
               className="flex-1 rounded-md bg-[#c8102e] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#a50e26] disabled:cursor-not-allowed disabled:opacity-40">
               {effectiveReplace
                 ? `生成并替换「${project.meta.name}」→`

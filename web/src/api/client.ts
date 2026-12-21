@@ -59,13 +59,13 @@ export const api = {
   // ---- 变换 ----
   previewSubject: (imageDataUrl: string, params: Pick<TransformParams, "mode" | "extraction" | "guides">, signal: AbortSignal) =>
     post<{ overlay: string, empty: boolean }>('/api/transform/photo/subject', { imageDataUrl, params }, signal),
-  transformPhoto: (imageDataUrl: string, params: TransformParams) =>
-    post<TransformResponse>('/api/transform/photo', { imageDataUrl, params }),
+  transformPhoto: (imageDataUrl: string, params: TransformParams, signal?: AbortSignal) =>
+    post<TransformResponse>('/api/transform/photo', { imageDataUrl, params }, signal),
   transformText: (prompt: string, params: TransformParams) =>
     post<TransformResponse>('/api/transform/text', { prompt, params }),
   listGlyphFonts: () => request<GlyphFontOption[]>('/api/transform/fonts'),
-  transformGlyph: (text: string, font: string, params: TransformParams) =>
-    post<TransformResponse>('/api/transform/glyph', { text, font, params }),
+  transformGlyph: (text: string, font: string, params: TransformParams, signal?: AbortSignal) =>
+    post<TransformResponse>('/api/transform/glyph', { text, font, params }, signal),
 
   // ---- 工作台 ----
   unfold: (sectorMaskDataUrl: string, n: number, size: number) =>
