@@ -26,9 +26,16 @@ import type {
   StudioZone,
 } from '../types'
 
+export type PendingGardenEditor =
+  | { kind: 'panel'; index: number }
+  | { kind: 'actor'; id: string }
+  | { kind: 'add' }
+
 interface ShowcaseState {
   outdoor: Garden
   setOutdoor: (garden: Garden) => void
+  pendingGardenEditor: PendingGardenEditor | null
+  setPendingGardenEditor: (editor: PendingGardenEditor | null) => void
   activeZone: StudioZone
   time: StudioTimeState
   lamps: PaperCutLamp[]
@@ -90,6 +97,8 @@ let toastTimer: number | null = null
 export const useShowcaseStore = create<ShowcaseState>((set, get) => ({
   outdoor: initialGarden(),
   setOutdoor: (outdoor) => set({outdoor}),
+  pendingGardenEditor: null,
+  setPendingGardenEditor: (pendingGardenEditor) => set({ pendingGardenEditor }),
   activeZone: 'overview',
   time: {
     enabled: true,

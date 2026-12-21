@@ -1,6 +1,7 @@
-import { useState, type CSSProperties } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import { Download } from 'lucide-react'
 import { Panel } from '../components/Panel'
+import { WorkbenchThumb } from '../components/WorkbenchThumb'
 import {
   exportPapercutPng,
   exportPapercutSvg,
@@ -11,7 +12,7 @@ import {
 } from '../export/PapercutExporter'
 import { downloadDataUrl, downloadText } from '../lib/image'
 import { serializeProject } from '../lib/projectFile'
-import { useProject } from '../store/useProject'
+import { getPrimaryLayer, useProject } from '../store/useProject'
 import { DEFAULT_PAPER_COLOR } from '../types/project'
 
 const BACKGROUND_OPTIONS: { id: PngBackground; label: string }[] = [
@@ -35,7 +36,7 @@ const CHECKERBOARD_STYLE: CSSProperties = {
 }
 
 export function ExportStage() {
-  const { project, busy, setBusy, setError, pushOp } = useProject()
+  const { projects, activeProjectId, selectProject, project, busy, setBusy, setError, pushOp } = useProject()
   const active =
     project.layers.find((l) => l.layerId === project.activeLayerId) ?? project.layers[0] ?? null
   const defaultName = active
@@ -48,6 +49,14 @@ export function ExportStage() {
   const [note, setNote] = useState('')
   const [scale, setScale] = useState(2)
   const [background, setBackground] = useState<PngBackground>('white')
+
+  useEffect(() => {
+    setExportName(defaultName)
+    setSvgResult(null)
+    setPngResult(null)
+    setPreviewKind(null)
+    setNote('')
+  }, [project.meta.id, active?.layerId, defaultName])
 
   const color = active?.paperColor ?? DEFAULT_PAPER_COLOR
   const baseName = sanitizeExportName(exportName)
@@ -170,7 +179,40 @@ export function ExportStage() {
     }`
 
   return (
-    <div className="grid h-full grid-cols-[1fr_360px] gap-4 p-4">
+    <div className="flex h-full flex-col gap-3 overflow-hidden p-4">
+      {projects.length > 1 && (
+        <div className="flex shrink-0 items-center gap-2 overflow-x-auto rounded-xl border border-[#ffe0c0]/12 bg-[#1a130f]/90 px-3 py-2">
+          <span className="shrink-0 text-xs text-[#c9b7a3]">选择要导出的剪纸（{projects.length}）：</span>
+          {projects.map((item) => {
+            const layer = getPrimaryLayer(item)
+            const selected = item.meta.id === activeProjectId
+            return (
+              <button
+                key={item.meta.id}
+                type="button"
+                disabled={!!busy}
+                onClick={() => selectProject(item.meta.id)}
+                className={`inline-flex shrink-0 items-center gap-2 rounded-lg border px-2.5 py-1 text-xs transition ${
+                  selected
+                    ? 'border-[#f5b95b] bg-[#c8102e]/22 text-[#fff4e6]'
+                    : 'border-white/10 bg-white/[0.04] text-[#cbb8a4] hover:border-white/25 hover:bg-white/[0.09]'
+                }`}
+              >
+                {layer && (
+                  <WorkbenchThumb
+                    maskDataUrl={layer.maskDataUrl}
+                    paperColor={layer.paperColor}
+                    alt={item.meta.name}
+                    className="h-6 w-6 rounded-sm p-0.5"
+                  />
+                )}
+                <span className="max-w-[120px] truncate">{item.meta.name}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
+      <div className="grid min-h-0 flex-1 grid-cols-[1fr_360px] gap-4">
       <div className="flex flex-col gap-2">
         <Panel
           title="导出预览"
@@ -313,6 +355,7 @@ export function ExportStage() {
             </p>
           </div>
         </Panel>
+      </div>
       </div>
     </div>
   )

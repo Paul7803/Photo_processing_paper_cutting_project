@@ -44,6 +44,8 @@ function normalizeLayer(raw: unknown, index: number, seen: Set<string>): Layer |
     typeof raw.paperColor === 'string' && HEX_COLOR.test(raw.paperColor)
       ? raw.paperColor
       : DEFAULT_PAPER_COLOR
+  const offsetX = typeof raw.offsetX === 'number' && Number.isFinite(raw.offsetX) ? raw.offsetX : undefined
+  const offsetY = typeof raw.offsetY === 'number' && Number.isFinite(raw.offsetY) ? raw.offsetY : undefined
   return {
     layerId,
     artwork: parseArt(raw.artwork),
@@ -53,6 +55,8 @@ function normalizeLayer(raw: unknown, index: number, seen: Set<string>): Layer |
     lightIntensity: finiteNumber(raw.lightIntensity, 1),
     maskDataUrl: raw.maskDataUrl,
     visible: typeof raw.visible === 'boolean' ? raw.visible : true,
+    ...(offsetX !== undefined ? { offsetX } : {}),
+    ...(offsetY !== undefined ? { offsetY } : {}),
   }
 }
 
@@ -177,6 +181,7 @@ export function normalizeProject(raw: unknown, options: NormalizeProjectOptions 
       id: typeof metaRaw.id === 'string' && metaRaw.id ? metaRaw.id : base.meta.id,
       name: typeof metaRaw.name === 'string' ? metaRaw.name : base.meta.name,
       createdAt: finiteNumber(metaRaw.createdAt, base.meta.createdAt),
+      updatedAt: finiteNumber(metaRaw.updatedAt, finiteNumber(metaRaw.createdAt, base.meta.createdAt)),
       source: {
         kind: sourceKind,
         value: typeof sourceRaw.value === 'string' ? sourceRaw.value : '',

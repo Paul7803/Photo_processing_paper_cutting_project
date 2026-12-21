@@ -8,13 +8,16 @@
  *    或导入工作台作品，并支持一键导出展览墙独立 HTML。
  */
 
-import { ArrowLeft, Code2, Frame, ImagePlus, PlusCircle, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowLeft, Code2, Frame, ImagePlus, Layers, PlusCircle, Sparkles, Trash2, X } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { useActiveLayer } from '../../store/useProject'
+import { jumpToCreateFromScratch } from '../../lib/downstreamNav'
+import { getPrimaryLayer, useWorkbenchProjects } from '../../store/useProject'
+import type { Layer, Project } from '../../types/project'
 import { downloadTextFile, exportExhibitionWallHtml } from '../export/HtmlExporter'
 import { patternInputAdapter } from '../input/PatternInputAdapter'
 import { useShowcaseStore } from '../store/useShowcaseStore'
 import type { ExhibitionArtwork } from '../types'
+import { WorkbenchPicker } from './WorkbenchPicker'
 
 interface Props {
   onCloseToOverview: () => void
@@ -40,10 +43,11 @@ export function ExhibitionPanel({
   const selectExhibition = useShowcaseStore((s) => s.selectExhibition)
   const removeExhibition = useShowcaseStore((s) => s.removeExhibition)
   const showToast = useShowcaseStore((s) => s.showToast)
-  const activeProjectLayer = useActiveLayer()
+  const workbenchProjects = useWorkbenchProjects()
 
   // 仅用于「添加新窗花」时的默认装裱选项，与已上墙作品的编辑严格解耦
   const [showAddConfig, setShowAddConfig] = useState(false)
+  const [showWorkbenchPicker, setShowWorkbenchPicker] = useState(() => workbenchProjects.length > 0)
   const [newPaperBacking, setNewPaperBacking] = useState(true)
   const [newFrameTone, setNewFrameTone] = useState<'walnut' | 'ebony' | 'gold'>('walnut')
   const [busy, setBusy] = useState(false)
@@ -91,21 +95,21 @@ export function ExhibitionPanel({
     }
   }
 
-  const handleImportFromWorkspace = async () => {
-    if (!activeProjectLayer) {
-      showToast('前序暂无剪纸图层，请先在「输入 / 工作台」生成作品')
-      return
-    }
+  const handleImportWorkbenchLayer = async (project: Project, layer: Layer) => {
     setBusy(true)
     try {
       const pat = await patternInputAdapter.normalize({
         kind: 'project-layer',
-        layer: activeProjectLayer,
+        layer,
       })
       const id = `ex_ws_${Date.now().toString(36)}`
+      const displayName =
+        project.layers.length > 1 && layer.name
+          ? `${project.meta.name} · ${layer.name}`
+          : project.meta.name || layer.name || '工作台剪纸'
       addExhibition({
         id,
-        name: activeProjectLayer.name || '工作台剪纸',
+        name: displayName,
         imageDataUrl: pat.originalDataUrl,
         width: pat.width,
         height: pat.height,
@@ -117,9 +121,52 @@ export function ExhibitionPanel({
       setShowAddConfig(false)
       selectExhibition(id)
       window.setTimeout(() => onFocusArtwork(id), 160)
-      showToast('已将当前工作台剪纸装裱上墙')
+      showToast(`已将「${displayName}」装裱上墙`)
     } catch {
       showToast('导入工作台剪纸失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleImportAllWorkbench = async () => {
+    if (workbenchProjects.length === 0) return
+    setBusy(true)
+    try {
+      let lastId: string | null = null
+      let added = 0
+      for (const proj of workbenchProjects) {
+        const layer = getPrimaryLayer(proj)
+        if (!layer) continue
+        const pat = await patternInputAdapter.normalize({
+          kind: 'project-layer',
+          layer,
+        })
+        const id = `ex_ws_${Date.now().toString(36)}_${added}`
+        addExhibition({
+          id,
+          name: proj.meta.name || layer.name || '工作台剪纸',
+          imageDataUrl: pat.originalDataUrl,
+          width: pat.width,
+          height: pat.height,
+          aspectRatio: pat.aspectRatio,
+          hasPaperBacking: newPaperBacking,
+          frameTone: newFrameTone,
+          createdAt: Date.now(),
+        })
+        lastId = id
+        added++
+      }
+      setShowAddConfig(false)
+      if (added > 0) {
+        showToast(`已将工作台全部 ${added} 张剪纸装裱上墙`)
+        if (lastId) {
+          selectExhibition(lastId)
+          window.setTimeout(() => onFocusArtwork(lastId!), 160)
+        }
+      }
+    } catch {
+      showToast('批量导入工作台剪纸失败')
     } finally {
       setBusy(false)
     }
@@ -329,13 +376,59 @@ export function ExhibitionPanel({
               </button>
               <button
                 disabled={busy}
-                onClick={() => void handleImportFromWorkspace()}
-                className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#ffe0c0]/18 bg-white/8 text-xs text-[#f6e8d6] hover:bg-white/15 disabled:opacity-50"
+                onClick={() => setShowWorkbenchPicker((v) => !v)}
+                className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border text-xs transition disabled:opacity-50 ${
+                  showWorkbenchPicker
+                    ? 'border-[#f5b95b]/55 bg-[#f5b95b]/16 text-[#ffe7b8]'
+                    : 'border-[#ffe0c0]/18 bg-white/8 text-[#f6e8d6] hover:bg-white/15'
+                }`}
               >
                 <Sparkles className="h-3.5 w-3.5 text-[#f0b45c]" />
-                导入工作台
+                <span>工作台选取 ({workbenchProjects.length})</span>
               </button>
             </div>
+
+            {!showWorkbenchPicker && workbenchProjects.length === 0 && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  jumpToCreateFromScratch({ kind: 'gallery', label: '窗花剪纸展览墙' })
+                }
+                className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#f5b95b]/40 bg-[#f5b95b]/[0.08] py-1.5 text-[11px] text-[#ffe2ac] transition hover:border-[#f5b95b] hover:bg-[#f5b95b]/16 disabled:opacity-50"
+              >
+                <PlusCircle className="h-3.5 w-3.5" />
+                工作台暂无作品 · 从 0 开始剪一张新纸稿
+              </button>
+            )}
+
+            {showWorkbenchPicker && (
+              <div className="mt-2.5">
+                <WorkbenchPicker
+                  variant="compact"
+                  disabled={busy}
+                  title="点击工作台剪纸直接装裱上墙"
+                  onPick={(proj, layer) => void handleImportWorkbenchLayer(proj, layer)}
+                  onCreateFromScratch={() =>
+                    jumpToCreateFromScratch({ kind: 'gallery', label: '窗花剪纸展览墙' })
+                  }
+                  scratchLabel="从 0 开始剪一张新纸稿"
+                  extraAction={
+                    workbenchProjects.length > 1 ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleImportAllWorkbench()}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#f5b95b]/35 bg-[#f5b95b]/12 px-2 py-0.5 text-[10px] text-[#ffe1a6] hover:bg-[#f5b95b]/22 disabled:opacity-50"
+                      >
+                        <Layers className="h-3 w-3" />
+                        全部上墙
+                      </button>
+                    ) : null
+                  }
+                />
+              </div>
+            )}
           </div>
 
           {/* 已展示剪纸清单（点击即 Zoom In 聚焦并修改该作品） */}

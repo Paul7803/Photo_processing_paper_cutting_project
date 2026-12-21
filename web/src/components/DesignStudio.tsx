@@ -60,12 +60,14 @@ function save(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 30000)
 }
 
-export function DesignStudio({ mode, tabs, onUse, disabled, onEdit }: {
+export function DesignStudio({ mode, tabs, onUse, disabled, onEdit, submitLabel = '送入工作台 →', banner }: {
   mode: StudioMode
   tabs: ReactNode
   onUse: (name: string, mask: string, artwork: Artwork) => void
   disabled: boolean
   onEdit: () => void
+  submitLabel?: string
+  banner?: ReactNode
 }) {
   const [glyph, setGlyph] = useState(lastGlyph)
   const [history, setHistory] = useState<Glyph[]>([])
@@ -113,8 +115,9 @@ export function DesignStudio({ mode, tabs, onUse, disabled, onEdit }: {
               if (!parts) artwork.glyph = drawing.toDataURL()
               onUse(name, rendered, artwork)
             } catch (e) { setError(String(e)) }
-          }}>送入工作台 →</button>
+          }}>{submitLabel}</button>
       </div>
+      {banner}
       <p className="text-xs text-[#a3968a]">送入后可在「素材编辑」中调整图案。</p>
     </div>
   )

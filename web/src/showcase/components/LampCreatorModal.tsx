@@ -17,6 +17,7 @@ import {
   Camera,
   Code2,
   Copy,
+  Eraser,
   Eye,
   EyeOff,
   FileCode2,
@@ -34,7 +35,10 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { useActiveLayer } from '../../store/useProject'
+import { jumpToCreateFromScratch } from '../../lib/downstreamNav'
+import { getPrimaryLayer, useWorkbenchProjects } from '../../store/useProject'
+import type { Layer, Project } from '../../types/project'
+import { WorkbenchPicker } from './WorkbenchPicker'
 import { LampPreviewEngine } from '../engine/LampPreviewEngine'
 import {
   downloadDataUrl,
@@ -148,6 +152,31 @@ const LIGHT_MOOD_PRESETS: Array<{
   },
 ]
 
+function buildBlankLanternPanelMask(width = 420, height = 630): string {
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d')!
+  ctx.fillStyle = '#000000'
+  ctx.fillRect(0, 0, width, height)
+  ctx.strokeStyle = '#ffffff'
+  ctx.lineWidth = 22
+  ctx.strokeRect(11, 11, width - 22, height - 22)
+  return canvas.toDataURL('image/png')
+}
+
+function buildBlankLanternPanels(): [LanternPanel, LanternPanel, LanternPanel, LanternPanel] {
+  const mask = buildBlankLanternPanelMask()
+  const labels = ['面一（前）', '面二（右）', '面三（后）', '面四（左）'] as const
+  return labels.map((label, idx) => ({
+    id: `blank_panel_${idx}_${Date.now().toString(36)}`,
+    label,
+    title: '空白素框',
+    maskDataUrl: mask,
+    sourceDataUrl: mask,
+  })) as [LanternPanel, LanternPanel, LanternPanel, LanternPanel]
+}
+
 function createInitialDraft(existing: PaperCutLamp | null, initialKind: LampKind = 'shadowbox'): PaperCutLamp {
   if (existing) {
     const cloned = structuredClone(existing)
@@ -202,7 +231,7 @@ export function LampCreatorModal() {
   const closeLampCreator = useShowcaseStore((s) => s.closeLampCreator)
   const saveLamp = useShowcaseStore((s) => s.saveLamp)
   const showToast = useShowcaseStore((s) => s.showToast)
-  const activeProjectLayer = useActiveLayer()
+  const workbenchProjects = useWorkbenchProjects()
 
   const existingLamp = editingLampId ? lamps.find((l) => l.id === editingLampId) ?? null : null
   const [draft, setDraft] = useState<PaperCutLamp>(() => createInitialDraft(existingLamp, creatingLampKind))
@@ -443,6 +472,44 @@ export function LampCreatorModal() {
     showToast('已载入四面经典套图（楼阁山水 / 戏曲人物 / 松鹤延年 / 荷塘月色）')
   }
 
+  const handleClearLanternFromZero = () => {
+    updateLantern({ panels: buildBlankLanternPanels() })
+    showToast('已清空灯笼四面为素框，可从 0 开始逐面贴入剪纸')
+  }
+
+  const handleStartBlankShadowbox = () => {
+    splitVersion.current++
+    setSplitting(false)
+    setSourcePattern(null)
+    setDepthMapDataUrl(undefined)
+    const cleanLighting = createDefaultLampLighting()
+    cleanLighting.areaStyle = 'gradient'
+    cleanLighting.areaGradientTop = '#332018'
+    cleanLighting.areaGradientBottom = '#f2b866'
+    cleanLighting.pointKind = 'none'
+    setDraft((prev) => ({
+      ...prev,
+      kind: 'shadowbox',
+      name: existingLamp ? prev.name : '未命名纸雕灯',
+      width: 640,
+      height: 640,
+      aspectRatio: 1,
+      sourceDataUrl: '',
+      splitSource: undefined,
+      customDepthUrl: undefined,
+      layerMode: 'single',
+      subjectScale: 1,
+      subjectOffset: 0,
+      background: 'none',
+      foreground: 'none',
+      layers: [],
+      backendSplit: false,
+      splitNote: '空白纸雕灯（从 0 开始）：请从上方工作台选取处理中剪纸、上传本地图片，或在「相框与光源」中添加衬景。',
+      lighting: cleanLighting,
+    }))
+    showToast('已切换为空白纸雕灯，可从 0 开始自由搭建')
+  }
+
   const handleVectorizeLanternPanels = async () => {
     setSplitting(true)
     try {
@@ -572,25 +639,62 @@ export function LampCreatorModal() {
     }
   }
 
-  const handleImportFromWorkspace = async () => {
-    if (!activeProjectLayer) {
-      showToast('前序暂无剪纸图层，请先在「输入 / 工作台」生成作品')
-      return
-    }
+  const handleImportWorkbenchLayer = async (project: Project, layer: Layer) => {
     setSplitting(true)
     try {
+      const displayName =
+        project.layers.length > 1 && layer.name
+          ? `${project.meta.name} · ${layer.name}`
+          : project.meta.name || layer.name || '工作台剪纸'
       const pat = await patternInputAdapter.normalize({
         kind: 'project-layer',
-        layer: activeProjectLayer,
+        layer: { ...layer, name: displayName },
       })
       if (isLantern) {
         applyPatternToLanternPanel(pat, activePanelIdx)
-        showToast(`已承接前序工作台剪纸至${lanternCfg.panels[activePanelIdx].label}`)
+        showToast(`已将「${displayName}」贴至${lanternCfg.panels[activePanelIdx].label}`)
       } else {
         await runSplitForPattern(pat, draft.layerMode, targetLayerCount)
+        showToast(`已载入工作台剪纸「${displayName}」`)
       }
     } catch {
       showToast('导入工作台图层失败')
+    } finally {
+      setSplitting(false)
+    }
+  }
+
+  const handleFillLanternFromWorkbench = async () => {
+    if (workbenchProjects.length === 0) return
+    setSplitting(true)
+    try {
+      const picks = [0, 1, 2, 3].map((i) => workbenchProjects[i % workbenchProjects.length])
+      const normalized = await Promise.all(
+        picks.map(async (proj) => {
+          const layer = getPrimaryLayer(proj)
+          if (!layer) return null
+          const displayName = proj.meta.name || layer.name || '工作台剪纸'
+          return patternInputAdapter.normalize({
+            kind: 'project-layer',
+            layer: { ...layer, name: displayName },
+          })
+        }),
+      )
+      const nextPanels = lanternCfg.panels.map((panel, idx) => {
+        const pat = normalized[idx]
+        if (!pat) return panel
+        return {
+          ...panel,
+          title: pat.name || '工作台剪纸',
+          maskDataUrl: pat.maskDataUrl,
+          svgDataUrl: pat.svgDataUrl,
+          sourceDataUrl: pat.originalDataUrl,
+        }
+      }) as [LanternPanel, LanternPanel, LanternPanel, LanternPanel]
+      updateLantern({ panels: nextPanels })
+      showToast(`已用工作台 ${Math.min(4, workbenchProjects.length)} 张剪纸依次填满四面灯笼`)
+    } catch {
+      showToast('批量填充工作台剪纸失败')
     } finally {
       setSplitting(false)
     }
@@ -666,6 +770,8 @@ export function LampCreatorModal() {
     if (!sourcePattern) setDraft((prev) => ({ ...prev, layerMode: nextMode }))
     if (sourcePattern) {
       await runSplitForPattern(sourcePattern, nextMode, targetLayerCount, depthMapDataUrl)
+    } else if (!draft.sourceDataUrl && draft.layers.length === 0) {
+      setDraft((prev) => ({ ...prev, layerMode: nextMode }))
     } else if (nextMode === 'single' && draft.layers.length > 1) {
       // 预设图切换为单层时保留中景主构图层
       const main = draft.layers[Math.floor(draft.layers.length / 2)] ?? draft.layers[0]
@@ -676,7 +782,7 @@ export function LampCreatorModal() {
         splitNote: '单层纸雕模式：保留核心主轮廓层',
         lighting: { ...prev.lighting, activeInterLayerIndex: 0 },
       }))
-    } else if (nextMode !== 'single' && draft.layers.length === 1) {
+    } else if (nextMode !== 'single' && draft.layers.length <= 1 && draft.sourceDataUrl) {
       // 从单层切回多层时，基于当前源图自动拆分
       const pat = await patternInputAdapter.normalize({
         kind: 'data-url',
@@ -1071,13 +1177,21 @@ export function LampCreatorModal() {
                       })}
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
                       <button
                         onClick={handleApplyPanelToAllFaces}
-                        className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[#ffe0c0]/16 bg-white/8 py-1.5 text-[11px] text-[#f6e8d6] hover:bg-white/15"
+                        className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[#ffe0c0]/16 bg-white/8 px-2 py-1.5 text-[11px] text-[#f6e8d6] hover:bg-white/15"
                       >
                         <Copy className="h-3 w-3" />
-                        将{lanternCfg.panels[activePanelIdx].label}同步到全部四面
+                        同步到四面
+                      </button>
+                      <button
+                        onClick={handleClearLanternFromZero}
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#ffe0c0]/16 bg-white/8 px-2.5 py-1.5 text-[11px] text-[#f6e8d6] hover:bg-white/15"
+                        title="将四面清空为素框，从 0 开始逐面贴图"
+                      >
+                        <Eraser className="h-3 w-3 text-[#f5b95b]" />
+                        清空四面
                       </button>
                       <button
                         onClick={handleRestoreClassicFourPanels}
@@ -1096,30 +1210,52 @@ export function LampCreatorModal() {
                       <span className="font-medium text-[#ffebd0]">
                         第二步 · 为「{lanternCfg.panels[activePanelIdx].label}」贴单层剪纸图
                       </span>
-                      <span className="text-[10.5px] text-[#e0cbb2]/55">PNG / JPG / SVG / 01</span>
+                      <span className="text-[10.5px] text-[#e0cbb2]/55">工作台 / 本地 / 01</span>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2">
+                    <WorkbenchPicker
+                      variant="standard"
+                      disabled={splitting}
+                      title={`工作台剪纸 → 贴至${lanternCfg.panels[activePanelIdx].label}`}
+                      onPick={(proj, layer) => void handleImportWorkbenchLayer(proj, layer)}
+                      onCreateFromScratch={() =>
+                        jumpToCreateFromScratch({
+                          kind: 'lamp',
+                          lampKind: 'lantern',
+                          editingLampId,
+                          label: '四面灯笼灯',
+                        })
+                      }
+                      scratchLabel="去工作台从 0 剪一张新纸稿"
+                      extraAction={
+                        workbenchProjects.length >= 2 ? (
+                          <button
+                            type="button"
+                            disabled={splitting}
+                            onClick={() => void handleFillLanternFromWorkbench()}
+                            className="inline-flex items-center gap-1 rounded-md border border-[#f5b95b]/35 bg-[#f5b95b]/12 px-2 py-0.5 text-[10.5px] text-[#ffe1a6] hover:bg-[#f5b95b]/22 disabled:opacity-50"
+                          >
+                            <Layers className="h-3 w-3" />
+                            依次填入四面
+                          </button>
+                        ) : null
+                      }
+                    />
+
+                    <div className="grid grid-cols-2 gap-2">
                       <button
                         onClick={() => fileInputRef.current?.click()}
                         className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-[#df3f38]/90 text-xs text-white hover:bg-[#e84b44]"
                       >
                         <Upload className="h-3.5 w-3.5" />
-                        上传剪纸
-                      </button>
-                      <button
-                        onClick={() => void handleImportFromWorkspace()}
-                        className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#ffe0c0]/18 bg-white/8 text-[#f6e8d6] hover:bg-white/15"
-                      >
-                        <Sparkles className="h-3.5 w-3.5 text-[#f0b45c]" />
-                        工作台作品
+                        上传本地剪纸
                       </button>
                       <button
                         onClick={() => setBinaryDialogOpen((v) => !v)}
                         className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#ffe0c0]/18 bg-white/8 text-[#f6e8d6] hover:bg-white/15"
                       >
                         <FileCode2 className="h-3.5 w-3.5" />
-                        01 编码
+                        粘贴 01 编码
                       </button>
                     </div>
 
@@ -1357,9 +1493,25 @@ export function LampCreatorModal() {
                   {/* 1. 导入图片 */}
                   <section className="space-y-2.5 rounded-xl border border-[#ffe0c0]/10 bg-white/[0.03] p-3.5">
                     <div className="flex items-center justify-between">
-                      <span className="font-medium text-[#ffebd0]">第一步 · 导入剪纸或图像</span>
-                      <span className="text-[10.5px] text-[#e0cbb2]/55">PNG / JPG / SVG / 01编码</span>
+                      <span className="font-medium text-[#ffebd0]">第一步 · 选取剪纸或从 0 开始</span>
+                      <span className="text-[10.5px] text-[#e0cbb2]/55">工作台 / 本地 / 空白</span>
                     </div>
+
+                    <WorkbenchPicker
+                      variant="standard"
+                      disabled={splitting}
+                      title="工作台处理中的剪纸（点击直接载入）"
+                      onPick={(proj, layer) => void handleImportWorkbenchLayer(proj, layer)}
+                      onCreateFromScratch={() =>
+                        jumpToCreateFromScratch({
+                          kind: 'lamp',
+                          lampKind: 'shadowbox',
+                          editingLampId,
+                          label: '相框纸雕灯',
+                        })
+                      }
+                      scratchLabel="去工作台从 0 剪一张新纸稿"
+                    />
 
                     <div className="grid grid-cols-3 gap-2">
                       <button
@@ -1370,18 +1522,19 @@ export function LampCreatorModal() {
                         上传剪纸
                       </button>
                       <button
-                        onClick={() => void handleImportFromWorkspace()}
-                        className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#ffe0c0]/18 bg-white/8 text-[#f6e8d6] hover:bg-white/15"
-                      >
-                        <Sparkles className="h-3.5 w-3.5 text-[#f0b45c]" />
-                        工作台作品
-                      </button>
-                      <button
                         onClick={() => setBinaryDialogOpen((v) => !v)}
                         className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#ffe0c0]/18 bg-white/8 text-[#f6e8d6] hover:bg-white/15"
                       >
                         <FileCode2 className="h-3.5 w-3.5" />
                         01 编码
+                      </button>
+                      <button
+                        onClick={handleStartBlankShadowbox}
+                        title="清空示范图层，从空白灯箱开始搭建"
+                        className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#f5b95b]/30 bg-[#f5b95b]/10 text-[#ffe1a6] hover:bg-[#f5b95b]/20"
+                      >
+                        <Eraser className="h-3.5 w-3.5" />
+                        空白从 0 起步
                       </button>
                     </div>
 
@@ -1511,6 +1664,10 @@ export function LampCreatorModal() {
                               <button
                                 key={n}
                                 onClick={async () => {
+                                  if (!sourcePattern && !draft.sourceDataUrl) {
+                                    setTargetLayerCount(n)
+                                    return
+                                  }
                                   const pat =
                                     sourcePattern ??
                                     (await patternInputAdapter.normalize({
@@ -1560,15 +1717,20 @@ export function LampCreatorModal() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium text-[#ffebd0]">剪纸图层栈（远 → 近）</span>
                       <button
-                        disabled={splitting}
+                        disabled={splitting || draft.layers.length === 0}
                         onClick={() => void handleVectorizeAllLayers()}
-                        className="rounded-md border border-[#f5b95b]/35 bg-[#f5b95b]/12 px-2 py-0.5 text-[10.5px] text-[#ffe1a6] transition hover:bg-[#f5b95b]/22 disabled:opacity-50"
+                        className="rounded-md border border-[#f5b95b]/35 bg-[#f5b95b]/12 px-2 py-0.5 text-[10.5px] text-[#ffe1a6] transition hover:bg-[#f5b95b]/22 disabled:opacity-40"
                         title="将所有像素掩码转换为平滑贝塞尔 SVG 轮廓以消除锯齿"
                       >
                         ✦ SVG 矢量抗锯齿
                       </button>
                     </div>
                     <div className="space-y-1.5">
+                      {draft.layers.length === 0 && (
+                        <div className="rounded-lg border border-dashed border-[#ffe0c0]/15 bg-black/20 px-3 py-4 text-center text-[11px] text-[#d6c2ac]/65">
+                          当前为空白灯箱，请在上方选取工作台剪纸、上传本地图片或选用范例
+                        </div>
+                      )}
                       {draft.layers.map((layer, idx) => (
                         <div
                           key={layer.id}

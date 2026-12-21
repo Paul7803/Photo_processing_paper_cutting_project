@@ -37,6 +37,9 @@ export function ShowcaseStage({ active = true }: { active?: boolean }) {
   const [editor, setEditor] = useState<GardenEditor>(null)
   const placement = useRef<Extract<GardenEditor, { kind: 'place' }> | null>(null)
   const garden = useShowcaseStore((s) => s.outdoor)
+  const pendingGardenEditor = useShowcaseStore((s) => s.pendingGardenEditor)
+  const setPendingGardenEditor = useShowcaseStore((s) => s.setPendingGardenEditor)
+  const lastFocusedZoneRef = useRef<StudioZone | null>(null)
   const [bootReady, setBootReady] = useState(false)
   const [overlayVisible, setOverlayVisible] = useState(true)
   const [bootProgress, setBootProgress] = useState<StudioBootProgress>({
@@ -91,7 +94,10 @@ export function ShowcaseStage({ active = true }: { active?: boolean }) {
         let engine: StudioSceneEngine
         try {
           engine = new StudioSceneEngine(container, {
-            onZoneFocus: (zone) => setActiveZone(zone),
+            onZoneFocus: (zone) => {
+              lastFocusedZoneRef.current = zone
+              setActiveZone(zone)
+            },
             onLampClick: (lampId) => openLampCreator(lampId),
             onExhibitionClick: (exId) => selectExhibition(exId),
             onGardenMessage: showToast,
@@ -129,6 +135,7 @@ export function ShowcaseStage({ active = true }: { active?: boolean }) {
 
         engineRef.current = engine
         const state = useShowcaseStore.getState()
+        lastFocusedZoneRef.current = state.activeZone
         engine.setPaused(!activeRef.current || state.lampCreatorOpen)
         void engine.boot({
           garden: state.outdoor,
@@ -177,12 +184,26 @@ export function ShowcaseStage({ active = true }: { active?: boolean }) {
     )
   }, [active, outside, editor, screenshotDataUrl, bootReady])
 
-  // 切换阶段或打开工程时，也恢复长卷的观看方向与桌面剪纸俯视视角。
+  // 切换阶段、打开工程或从工作台返回下游场景时，自动将 3D 相机对焦到目标区域
   useEffect(() => {
     if (!active || !bootReadyRef.current) return
     if (activeZone !== 'paper') setPaperSurface(null)
-    if (activeZone === 'frieze' || activeZone === 'paper') engineRef.current?.focusZone(activeZone)
+    if (
+      activeZone === 'frieze' ||
+      activeZone === 'paper' ||
+      lastFocusedZoneRef.current !== activeZone
+    ) {
+      lastFocusedZoneRef.current = activeZone
+      engineRef.current?.focusZone(activeZone)
+    }
   }, [activeZone, active, bootReady])
+
+  // 从「从 0 开始剪纸」返回庭院时，自动重新打开对应的院墙或院中小人编辑面板
+  useEffect(() => {
+    if (!active || !outside || !pendingGardenEditor) return
+    setEditor(pendingGardenEditor)
+    setPendingGardenEditor(null)
+  }, [active, outside, pendingGardenEditor, setPendingGardenEditor])
 
   // 同步 24 小时时间系统到 3D 场景
   useEffect(() => {
@@ -237,6 +258,7 @@ export function ShowcaseStage({ active = true }: { active?: boolean }) {
   const handleSelectZone = (zone: StudioZone) => {
     setEditor(null)
     if (zone !== 'paper') setPaperSurface(null)
+    lastFocusedZoneRef.current = zone
     setActiveZone(zone)
     engineRef.current?.focusZone(zone)
   }

@@ -20,6 +20,7 @@ import {
   Save,
 } from 'lucide-react'
 import { useRef, useState } from 'react'
+import { useWorkbenchProjects } from '../../store/useProject'
 import { formatTimeMinutes } from '../engine/DayNightController'
 import { useShowcaseStore } from '../store/useShowcaseStore'
 import type { ShowcaseProjectSnapshot, StudioZone } from '../types'
@@ -47,6 +48,7 @@ export function StudioHud({ onSelectZone, onCaptureScreenshot, onExportSubsceneH
   const lamps = useShowcaseStore((s) => s.lamps)
   const exhibitions = useShowcaseStore((s) => s.exhibitions)
   const animations = useShowcaseStore((s) => s.animations)
+  const workbenchProjects = useWorkbenchProjects()
   const immersive = useShowcaseStore((s) => s.immersive)
 
   const setTimeEnabled = useShowcaseStore((s) => s.setTimeEnabled)
@@ -308,25 +310,51 @@ export function StudioHud({ onSelectZone, onCaptureScreenshot, onExportSubsceneH
             <p className="m-0 mb-2.5 text-[11.5px] leading-relaxed text-[#f0e0cc]/75">
               滚轮缩放、拖拽环视中式剪纸工作室；点击桌面纸张区域即可俯视桌面直接剪纸，或点击纸雕灯、展览墙、动态展板与木门进入特写。
             </p>
-            <div className="mb-3 grid grid-cols-3 gap-2">
-              <div className="flex flex-col gap-0.5 rounded-xl border border-[#ffe0c0]/10 bg-[#fff5e8]/5 px-2.5 py-2">
-                <span className="text-lg font-semibold leading-tight tabular-nums text-[#fff6ea]">
+            <div className="mb-3 grid grid-cols-4 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onSelectZone('paper')}
+                title="进入桌面剪纸工作台"
+                className="flex flex-col gap-0.5 rounded-xl border border-[#ffe0c0]/10 bg-[#fff5e8]/5 px-2 py-2 text-left transition hover:border-[#f5b95b]/45 hover:bg-[#fff5e8]/10"
+              >
+                <span className="text-base font-semibold leading-tight tabular-nums text-[#ffe3a8]">
+                  {workbenchProjects.length}
+                </span>
+                <span className="text-[10.5px] text-[#e8d6c0]/65">处理中</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectZone('workbench')}
+                title="进入纸雕灯工作台"
+                className="flex flex-col gap-0.5 rounded-xl border border-[#ffe0c0]/10 bg-[#fff5e8]/5 px-2 py-2 text-left transition hover:border-[#f5b95b]/45 hover:bg-[#fff5e8]/10"
+              >
+                <span className="text-base font-semibold leading-tight tabular-nums text-[#fff6ea]">
                   {lamps.length}
                 </span>
-                <span className="text-[11px] text-[#e8d6c0]/55">纸雕灯</span>
-              </div>
-              <div className="flex flex-col gap-0.5 rounded-xl border border-[#ffe0c0]/10 bg-[#fff5e8]/5 px-2.5 py-2">
-                <span className="text-lg font-semibold leading-tight tabular-nums text-[#fff6ea]">
+                <span className="text-[10.5px] text-[#e8d6c0]/55">纸雕灯</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectZone('gallery')}
+                title="进入窗花剪纸展览墙"
+                className="flex flex-col gap-0.5 rounded-xl border border-[#ffe0c0]/10 bg-[#fff5e8]/5 px-2 py-2 text-left transition hover:border-[#f5b95b]/45 hover:bg-[#fff5e8]/10"
+              >
+                <span className="text-base font-semibold leading-tight tabular-nums text-[#fff6ea]">
                   {exhibitions.length}
                 </span>
-                <span className="text-[11px] text-[#e8d6c0]/55">窗花</span>
-              </div>
-              <div className="flex flex-col gap-0.5 rounded-xl border border-[#ffe0c0]/10 bg-[#fff5e8]/5 px-2.5 py-2">
-                <span className="text-lg font-semibold leading-tight tabular-nums text-[#fff6ea]">
+                <span className="text-[10.5px] text-[#e8d6c0]/55">窗花</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectZone('animate')}
+                title="进入剪纸动起来展板"
+                className="flex flex-col gap-0.5 rounded-xl border border-[#ffe0c0]/10 bg-[#fff5e8]/5 px-2 py-2 text-left transition hover:border-[#f5b95b]/45 hover:bg-[#fff5e8]/10"
+              >
+                <span className="text-base font-semibold leading-tight tabular-nums text-[#fff6ea]">
                   {animations.length}
                 </span>
-                <span className="text-[11px] text-[#e8d6c0]/55">动图</span>
-              </div>
+                <span className="text-[10.5px] text-[#e8d6c0]/55">动图</span>
+              </button>
             </div>
             <button
               onClick={() => openLampCreator(null)}

@@ -180,6 +180,7 @@ export interface Project {
     id: string
     name: string
     createdAt: number
+    updatedAt?: number
     source: { kind: SourceKind | 'design'; value: string }
   }
   canvas: { width: number; height: number; pxPerMm: number }
@@ -191,13 +192,15 @@ export interface Project {
   ops: OpEntry[]
 }
 
-export function createEmptyProject(): Project {
+export function createEmptyProject(name = '未命名剪纸'): Project {
+  const now = Date.now()
   return {
     version: 1,
     meta: {
-      id: `p_${Date.now().toString(36)}`,
-      name: '未命名剪纸',
-      createdAt: Date.now(),
+      id: `p_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      createdAt: now,
+      updatedAt: now,
       source: { kind: 'photo', value: '' },
     },
     canvas: { width: CANVAS_SIZE, height: CANVAS_SIZE, pxPerMm: 4 },

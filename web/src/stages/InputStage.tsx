@@ -124,8 +124,21 @@ function ScratchPaperPreview({
 }
 
 export function InputStage() {
-  const { commit, busy, setLayers, update, setStep, setBusy, setError, pushOp } = useProject()
+  const {
+    busy,
+    projects,
+    project,
+    inputMode,
+    setInputMode,
+    addWork,
+    replaceActiveWork,
+    setStep,
+    setBusy,
+    setError,
+  } = useProject()
   const { inputDraft, setInputDraft } = useProject()
+  const hasExistingWorks = projects.length > 0
+  const effectiveReplace = hasExistingWorks && inputMode === 'replace'
   const {
     kind,
     imageUrl,
@@ -251,15 +264,26 @@ export function InputStage() {
 
   const applyDesign = (name: string, maskDataUrl: string, artwork: import('../lib/motifs').Artwork) => {
     setError(null)
-    if (useProject.getState().project.layers.length) commit()
-    update((p) => {
-      p.report = null
-      p.fold = defaultFoldState()
-      p.meta.source = { kind: 'design', value: name }
-    })
-    setLayers([{ layerId: 'layer_0', name, maskDataUrl, artwork, visible: true,
-      zDepth: 0, lightIntensity: 1, paperColor: '#b71e29' }])
-    pushOp({ tool: 'input.design', label: `图案设计（${name}）`, params: { name }, stubbed: false })
+    const payload = {
+      name: name || '花样剪纸',
+      source: { kind: 'design' as const, value: name },
+      fold: defaultFoldState(),
+      layers: [
+        {
+          layerId: 'layer_0',
+          name,
+          maskDataUrl,
+          artwork,
+          visible: true,
+          zDepth: 0,
+          lightIntensity: 1,
+          paperColor: '#b71e29',
+        },
+      ],
+      op: { tool: 'input.design', label: `图案设计（${name}）`, params: { name }, stubbed: false },
+    }
+    if (effectiveReplace) replaceActiveWork(payload)
+    else addWork(payload)
     enterDesktop()
   }
 
@@ -271,36 +295,37 @@ export function InputStage() {
       fanInnerRatio: scratchFanInnerRatio,
     })
     const maskDataUrl = maskToDataUrl(buf)
-    if (useProject.getState().project.layers.length > 0) commit()
-    update((p) => {
-      p.report = null
-      p.fold = defaultFoldState()
-      p.meta.source = { kind: 'scratch', value: scratchShape }
-    })
-    setLayers([
-      {
-        layerId: 'layer_0',
-        name: selectedShape.label,
-        zDepth: 0,
-        paperColor: scratchPaperColor,
-        lightIntensity: 1,
-        maskDataUrl,
-        visible: true,
+    const payload = {
+      name: `${selectedShape.label}纸稿`,
+      source: { kind: 'scratch' as const, value: scratchShape },
+      fold: defaultFoldState(),
+      layers: [
+        {
+          layerId: 'layer_0',
+          name: selectedShape.label,
+          zDepth: 0,
+          paperColor: scratchPaperColor,
+          lightIntensity: 1,
+          maskDataUrl,
+          visible: true,
+        },
+      ],
+      op: {
+        tool: 'input.scratch',
+        label: `从零开始（${selectedShape.label}）`,
+        params: {
+          shape: scratchShape,
+          scale: scratchScale,
+          paperColor: scratchPaperColor,
+          ...(scratchShape === 'fan'
+            ? { fanAngle: scratchFanAngle, fanInnerRatio: scratchFanInnerRatio }
+            : {}),
+        },
+        stubbed: false,
       },
-    ])
-    pushOp({
-      tool: 'input.scratch',
-      label: `从零开始（${selectedShape.label}）`,
-      params: {
-        shape: scratchShape,
-        scale: scratchScale,
-        paperColor: scratchPaperColor,
-        ...(scratchShape === 'fan'
-          ? { fanAngle: scratchFanAngle, fanInnerRatio: scratchFanInnerRatio }
-          : {}),
-      },
-      stubbed: false,
-    })
+    }
+    if (effectiveReplace) replaceActiveWork(payload)
+    else addWork(payload)
     enterDesktop()
   }
 
@@ -324,20 +349,27 @@ export function InputStage() {
         }
         return
       }
-      if (useProject.getState().project.layers.length > 0) commit()
       const sourceValue = kind === 'photo' ? imageUrl : kind === 'text' ? prompt : glyph
-      update((p) => {
-        p.report = null
-        p.fold = defaultFoldState()
-        p.meta.source = { kind, value: sourceValue }
-      })
-      setLayers(res.layers)
-      pushOp({
-        tool: `transform.${kind}`,
-        label: `生成剪纸（${kind}）`,
-        params: kind === 'glyph' ? { ...params, font: activeGlyphFont } : { ...params },
-        stubbed: res.stubbed,
-      })
+      const autoName =
+        kind === 'photo'
+          ? (imageName ? imageName.replace(/\.[^.]+$/, '') : '') || '照片剪纸'
+          : kind === 'glyph'
+            ? `汉字·${normalizedGlyph || '福'}`
+            : prompt.trim().slice(0, 12) || '文字剪纸'
+      const payload = {
+        name: autoName,
+        source: { kind, value: sourceValue },
+        fold: defaultFoldState(),
+        layers: res.layers,
+        op: {
+          tool: `transform.${kind}`,
+          label: `生成剪纸（${kind}）`,
+          params: kind === 'glyph' ? { ...params, font: activeGlyphFont } : { ...params },
+          stubbed: res.stubbed,
+        },
+      }
+      if (effectiveReplace) replaceActiveWork(payload)
+      else addWork(payload)
       enterDesktop()
     } catch (err) {
       setError(String(err))
@@ -364,8 +396,58 @@ export function InputStage() {
       </div>
     </div>
   )
-  if (studio) return <DesignStudio mode={studio} tabs={tabs} onUse={applyDesign}
-    disabled={!!busy} onEdit={() => setStudio('studio')} />
+  const workModeBar = hasExistingWorks ? (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#ffe0c0]/12 bg-white/[0.03] px-3 py-1.5 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[#c9b7a3]">工作台已有 {projects.length} 张剪纸：</span>
+        <div className="inline-flex rounded-md border border-[#ffe0c0]/15 bg-[#14110f] p-0.5 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setInputMode('new')}
+            className={`rounded px-2.5 py-0.5 transition ${
+              !effectiveReplace
+                ? 'bg-[#c8102e] font-medium text-white'
+                : 'text-[#a3968a] hover:text-[#f2e9dc]'
+            }`}
+          >
+            作为新作品加入
+          </button>
+          <button
+            type="button"
+            onClick={() => setInputMode('replace')}
+            className={`max-w-[160px] truncate rounded px-2.5 py-0.5 transition ${
+              effectiveReplace
+                ? 'bg-[#c8102e] font-medium text-white'
+                : 'text-[#a3968a] hover:text-[#f2e9dc]'
+            }`}
+            title={`替换当前活动作品「${project.meta.name}」`}
+          >
+            替换「{project.meta.name}」
+          </button>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={enterDesktop}
+        className="text-[11px] text-[#f5b95b] hover:underline"
+      >
+        直接回桌面剪纸 →
+      </button>
+    </div>
+  ) : null
+
+  if (studio)
+    return (
+      <DesignStudio
+        mode={studio}
+        tabs={tabs}
+        onUse={applyDesign}
+        disabled={!!busy}
+        onEdit={() => setStudio('studio')}
+        submitLabel={effectiveReplace ? `替换「${project.meta.name}」→` : '加入工作台 →'}
+        banner={workModeBar}
+      />
+    )
 
   return (
     <div className="grid h-full grid-cols-[minmax(0,1fr)_306px] gap-4 overflow-auto p-4">
@@ -545,6 +627,8 @@ export function InputStage() {
           )}
         </Panel>
 
+        {workModeBar}
+
         <div className="flex gap-3">
           {(kind === 'photo' || kind === 'glyph') && (
             <button
@@ -581,12 +665,20 @@ export function InputStage() {
               disabled={!!busy}
               className="flex-1 rounded-md bg-[#c8102e] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#a50e26] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              确定，进入桌面剪纸 →
+              {effectiveReplace
+                ? `替换「${project.meta.name}」并进入桌面剪纸 →`
+                : hasExistingWorks
+                  ? '新建纸稿并加入工作台 →'
+                  : '确定，进入桌面剪纸 →'}
             </button>
           ) : (
             <button onClick={() => generate()} disabled={!canGenerate || !!busy || kind === 'text'}
               className="flex-1 rounded-md bg-[#c8102e] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#a50e26] disabled:cursor-not-allowed disabled:opacity-40">
-              生成剪纸 →
+              {effectiveReplace
+                ? `生成并替换「${project.meta.name}」→`
+                : hasExistingWorks
+                  ? '生成并加入工作台 →'
+                  : '生成剪纸 →'}
             </button>
           )}
         </div>

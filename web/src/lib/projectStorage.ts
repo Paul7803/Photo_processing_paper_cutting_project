@@ -1,9 +1,11 @@
 /**
- * 浏览器本地会话持久化：自动保存当前工程与输入草稿，刷新后恢复。
+ * 浏览器本地会话持久化（支持工作台多张处理中剪纸）：
+ * - localStorage 提供同步首屏零闪烁恢复（超出配额时渐进裁剪大体积原图）；
+ * - IndexedDB 异步保存完整无损的多作品会话，支撑大量处理中剪纸长期留存；
+ * - 完全向后兼容旧版 v1 单工程会话结构，自动无感迁移。
  */
 import type { PaperShapeId } from '../canvas/paperShapes'
 import {
-  createEmptyProject,
   createInputDraft,
   defaultTransformParams,
   type InputDraft,
@@ -15,12 +17,17 @@ import {
 import { normalizeProject } from './projectFile'
 
 export const PROJECT_SESSION_KEY = 'papercut.session.v1'
+const IDB_NAME = 'papercut.workbench.db'
+const IDB_VERSION = 1
+const IDB_STORE = 'session'
+const IDB_KEY = 'current'
 
 export type SessionStep = 'input' | 'showcase' | 'export'
 
 export interface ProjectSession {
-  version: 1
-  project: Project
+  version: 2
+  projects: Project[]
+  activeProjectId: string | null
   inputDraft: InputDraft
   step: SessionStep
   savedAt: number
@@ -116,6 +123,66 @@ function normalizeInputDraft(raw: unknown): InputDraft {
   }
 }
 
+function parseSessionRaw(raw: unknown): ProjectSession | null {
+  if (!isRecord(raw)) return null
+  const inputDraft = normalizeInputDraft(raw.inputDraft)
+  let step: SessionStep =
+    raw.step === 'workbench'
+      ? 'showcase'
+      : SESSION_STEPS.includes(raw.step as SessionStep)
+        ? (raw.step as SessionStep)
+        : 'input'
+
+  let projects: Project[] = []
+  let activeProjectId: string | null = null
+
+  if (raw.version === 2 && Array.isArray(raw.projects)) {
+    const seen = new Set<string>()
+    for (const item of raw.projects) {
+      try {
+        const normalized = normalizeProject(item, { allowEmpty: false })
+        if (seen.has(normalized.meta.id)) {
+          normalized.meta.id = `${normalized.meta.id}_${seen.size}`
+        }
+        seen.add(normalized.meta.id)
+        projects.push(normalized)
+      } catch {
+        // Skip invalid entries while preserving other works
+      }
+    }
+    if (typeof raw.activeProjectId === 'string' && projects.some((p) => p.meta.id === raw.activeProjectId)) {
+      activeProjectId = raw.activeProjectId
+    } else {
+      activeProjectId = projects[0]?.meta.id ?? null
+    }
+  } else if (raw.version === 1) {
+    try {
+      const legacy = normalizeProject(raw.project, { allowEmpty: true })
+      if (legacy.layers.length > 0) {
+        projects = [legacy]
+        activeProjectId = legacy.meta.id
+      }
+    } catch {
+      return null
+    }
+  } else {
+    return null
+  }
+
+  if (projects.length === 0 && step === 'export') {
+    step = 'input'
+  }
+
+  return {
+    version: 2,
+    projects,
+    activeProjectId,
+    inputDraft,
+    step,
+    savedAt: finiteNumber(raw.savedAt, Date.now()),
+  }
+}
+
 export function loadProjectSession(): ProjectSession | null {
   if (typeof window === 'undefined') return null
   let text: string | null
@@ -132,34 +199,89 @@ export function loadProjectSession(): ProjectSession | null {
     clearProjectSession()
     return null
   }
-  if (!isRecord(raw) || raw.version !== 1) return null
+  return parseSessionRaw(raw)
+}
 
-  let project: Project
+function openSessionDb(): Promise<IDBDatabase | null> {
+  if (typeof window === 'undefined' || !('indexedDB' in window)) {
+    return Promise.resolve(null)
+  }
+  return new Promise((resolve) => {
+    try {
+      const req = window.indexedDB.open(IDB_NAME, IDB_VERSION)
+      req.onupgradeneeded = () => {
+        const db = req.result
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE)
+        }
+      }
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = () => resolve(null)
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
+async function saveProjectSessionToIdb(payload: ProjectSession): Promise<void> {
+  const db = await openSessionDb()
+  if (!db) return
   try {
-    project = normalizeProject(raw.project, { allowEmpty: true })
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite')
+      tx.objectStore(IDB_STORE).put(payload, IDB_KEY)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => resolve()
+      tx.onabort = () => resolve()
+    })
+  } catch {
+    // Ignore IDB write errors (private browsing / quota)
+  } finally {
+    db.close()
+  }
+}
+
+export async function loadProjectSessionFromIdb(): Promise<ProjectSession | null> {
+  const db = await openSessionDb()
+  if (!db) return null
+  try {
+    const raw = await new Promise<unknown>((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readonly')
+      const req = tx.objectStore(IDB_STORE).get(IDB_KEY)
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = () => resolve(null)
+    })
+    return parseSessionRaw(raw)
   } catch {
     return null
+  } finally {
+    db.close()
   }
-  const inputDraft = normalizeInputDraft(raw.inputDraft)
-  let step: SessionStep =
-    raw.step === 'workbench'
-      ? 'showcase'
-      : SESSION_STEPS.includes(raw.step as SessionStep)
-        ? (raw.step as SessionStep)
-        : 'input'
-  if (project.layers.length === 0 && step !== 'input') step = 'input'
-  return {
-    version: 1,
-    project,
-    inputDraft,
-    step,
-    savedAt: finiteNumber(raw.savedAt, Date.now()),
-  }
+}
+
+function stripLargePhotoSources(projects: Project[]): Project[] {
+  return projects.map((p) => {
+    if (p.meta.source.kind === 'photo' && p.meta.source.value.length > 4096) {
+      return {
+        ...p,
+        meta: {
+          ...p.meta,
+          source: { ...p.meta.source, value: '' },
+        },
+      }
+    }
+    return p
+  })
 }
 
 export function saveProjectSession(session: Omit<ProjectSession, 'version' | 'savedAt'>): boolean {
   if (typeof window === 'undefined') return false
-  const payload: ProjectSession = { ...session, version: 1, savedAt: Date.now() }
+  const payload: ProjectSession = { ...session, version: 2, savedAt: Date.now() }
+
+  // 1) 异步写入 IndexedDB，完整保留全部处理中剪纸与原图
+  void saveProjectSessionToIdb(payload)
+
+  // 2) 同步写入 localStorage，超出配额时渐进裁剪体积较大的原图与历史作品
   const write = (value: ProjectSession): boolean => {
     try {
       window.localStorage.setItem(PROJECT_SESSION_KEY, JSON.stringify(value))
@@ -168,11 +290,24 @@ export function saveProjectSession(session: Omit<ProjectSession, 'version' | 'sa
       return false
     }
   }
+
   if (write(payload)) return true
-  // 超出存储配额时优先保留工程本体，丢弃体积较大的输入原图。
-  return write({
+
+  const withoutDraftImage: ProjectSession = {
     ...payload,
     inputDraft: { ...payload.inputDraft, imageUrl: '' },
+  }
+  if (write(withoutDraftImage)) return true
+
+  const slimProjects = stripLargePhotoSources(payload.projects)
+  if (write({ ...withoutDraftImage, projects: slimProjects })) return true
+
+  // 极端配额下优先保留当前活动作品（完整数据仍在 IndexedDB）
+  const activeOnly = slimProjects.filter((p) => p.meta.id === payload.activeProjectId)
+  return write({
+    ...withoutDraftImage,
+    projects: activeOnly,
+    activeProjectId: activeOnly[0]?.meta.id ?? null,
   })
 }
 
@@ -183,4 +318,15 @@ export function clearProjectSession(): void {
   } catch {
     // Ignore storage access errors (e.g. private browsing restrictions).
   }
+  void openSessionDb().then((db) => {
+    if (!db) return
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite')
+      tx.objectStore(IDB_STORE).delete(IDB_KEY)
+    } catch {
+      // Ignore
+    } finally {
+      db.close()
+    }
+  })
 }

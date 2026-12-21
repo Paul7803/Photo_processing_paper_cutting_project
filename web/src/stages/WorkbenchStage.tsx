@@ -1,8 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Maximize2, Redo2, Scissors, Undo2 } from 'lucide-react'
+import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  FilePlus2,
+  Maximize2,
+  Pencil,
+  Plus,
+  Redo2,
+  Scissors,
+  Undo2,
+  X,
+} from 'lucide-react'
 import { api } from '../api/client'
 import { MaskCanvas, type MaskCanvasHandle } from '../canvas/MaskCanvas'
 import { foldActiveAnchor, type StampPattern } from '../canvas/maskOps'
+import { createPaperShapeMask } from '../canvas/paperShapes'
 import {
   TOOL_GROUPS,
   TOOLS,
@@ -17,10 +32,11 @@ import { Panel } from '../components/Panel'
 import { Slider } from '../components/Slider'
 import { StubBadge } from '../components/StubBadge'
 import { TranslateJoystick } from '../components/TranslateJoystick'
+import { WorkbenchThumb } from '../components/WorkbenchThumb'
 import { downloadDataUrl } from '../lib/image'
-import { maskFromDataUrl, maskToImageData } from '../lib/mask'
-import { useProject } from '../store/useProject'
-import { defaultFoldState } from '../types/project'
+import { maskFromDataUrl, maskToDataUrl, maskToImageData } from '../lib/mask'
+import { getPrimaryLayer, useProject } from '../store/useProject'
+import { CANVAS_SIZE, DEFAULT_PAPER_COLOR, defaultFoldState } from '../types/project'
 
 function ParamField({
   param,
@@ -82,7 +98,27 @@ export function WorkbenchStage({
   ) => { x: number; y: number; width: number; height: number } | null
   onSurfaceReset?: () => { x: number; y: number; width: number; height: number } | null
 } = {}) {
-  const { project, past, future, busy, update, commit, undo, redo, pushOp, setBusy, setError, setStep } = useProject()
+  const {
+    projects,
+    activeProjectId,
+    project,
+    past,
+    future,
+    busy,
+    update,
+    commit,
+    undo,
+    redo,
+    pushOp,
+    selectProject,
+    renameProject,
+    duplicateProject,
+    removeProject,
+    addWork,
+    startNewWork,
+    setBusy,
+    setError,
+  } = useProject()
   const canUndo = past.length > 0
   const canRedo = future.length > 0
   const canvasRef = useRef<MaskCanvasHandle>(null)
@@ -92,6 +128,46 @@ export function WorkbenchStage({
   const [stampDraft, setStampDraft] = useState<StampDraft | null>(null)
   const [editing, edit] = useState(false)
   const [minWidth, setMinWidth] = useState(6)
+  const [dockExpanded, setDockExpanded] = useState(true)
+  const [renamingActive, setRenamingActive] = useState(false)
+  const [activeNameDraft, setActiveNameDraft] = useState('')
+
+  // 切换工作台作品时清理上一张作品的未提交草稿与编辑态
+  useEffect(() => {
+    canvasRef.current?.cancelTranslate()
+    setStampDraft(null)
+    resetLineFoldDraft()
+    edit(false)
+    setRenamingActive(false)
+  }, [activeProjectId])
+
+  const quickAddBlankPaper = () => {
+    const buf = createPaperShapeMask('circle', CANVAS_SIZE, { scale: 0.84 })
+    addWork({
+      name: '圆形纸稿',
+      source: { kind: 'scratch', value: 'circle' },
+      fold: defaultFoldState(),
+      layers: [
+        {
+          layerId: 'layer_0',
+          name: '圆形',
+          zDepth: 0,
+          paperColor: DEFAULT_PAPER_COLOR,
+          lightIntensity: 1,
+          maskDataUrl: maskToDataUrl(buf),
+          visible: true,
+        },
+      ],
+      op: { tool: 'input.scratch', label: '快捷新建空白圆纸', params: { shape: 'circle' }, stubbed: false },
+    })
+  }
+
+  const submitActiveRename = () => {
+    if (activeProjectId && activeNameDraft.trim()) {
+      renameProject(activeProjectId, activeNameDraft.trim())
+    }
+    setRenamingActive(false)
+  }
 
   const tool = getTool(toolId)
   const toolParams = paramsByTool[toolId] ?? (tool ? defaultParamsOf(tool) : {})
@@ -391,26 +467,77 @@ export function WorkbenchStage({
     })
   }
 
-  if(editing && active) return <MotifEditor key={active.layerId} layer={active} close={()=>edit(false)}/>
+  if (editing && active)
+    return <MotifEditor key={`${project.meta.id}:${active.layerId}`} layer={active} close={() => edit(false)} />
 
   return (
     <div className="pointer-events-none absolute inset-0 z-20">
-      <div className="pointer-events-auto absolute left-3 top-3 z-30 flex min-w-0 items-center gap-2 rounded-full border border-[#ffe0c0]/16 bg-[#18120f]/78 px-3 py-1.5 shadow-[0_8px_26px_rgba(0,0,0,0.36)] backdrop-blur-md">
+      <div className="pointer-events-auto absolute left-3 top-3 z-30 flex max-w-[34vw] min-w-0 items-center gap-2 rounded-full border border-[#ffe0c0]/16 bg-[#18120f]/82 px-3 py-1.5 shadow-[0_8px_26px_rgba(0,0,0,0.36)] backdrop-blur-md">
         <Scissors className="h-4 w-4 shrink-0 text-[#f5b95b]" />
         <span className="font-serif-cn shrink-0 text-sm font-semibold tracking-wider text-[#ffebd0]">
           桌面剪纸
         </span>
-        <span className="hidden truncate text-[11.5px] text-[#d6c2ac]/75 xl:inline">
-          直接在桌面切割垫上操作 · 修改会同步到展示与导出
-        </span>
+        {activeProjectId && projects.length > 0 && (
+          <>
+            <span className="text-[#ffe0c0]/25">/</span>
+            {renamingActive ? (
+              <div className="flex items-center gap-1">
+                <input
+                  autoFocus
+                  type="text"
+                  maxLength={32}
+                  value={activeNameDraft}
+                  onChange={(e) => setActiveNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') submitActiveRename()
+                    if (e.key === 'Escape') setRenamingActive(false)
+                  }}
+                  onBlur={submitActiveRename}
+                  className="w-28 rounded border border-[#f5b95b]/60 bg-black/50 px-1.5 py-0.5 text-xs text-white outline-none"
+                />
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={submitActiveRename}
+                  className="rounded bg-[#c8102e] p-0.5 text-white"
+                  title="确认命名"
+                >
+                  <Check className="h-3 w-3" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveNameDraft(project.meta.name)
+                  setRenamingActive(true)
+                }}
+                title="点击重命名当前剪纸作品"
+                className="group inline-flex min-w-0 items-center gap-1 rounded-full bg-white/[0.06] px-2 py-0.5 text-xs text-[#ffebd0] transition hover:bg-white/[0.12]"
+              >
+                <span className="max-w-[140px] truncate">{project.meta.name}</span>
+                <Pencil className="h-2.5 w-2.5 shrink-0 opacity-55 group-hover:opacity-100" />
+              </button>
+            )}
+          </>
+        )}
         {project.layers.length === 0 && (
-          <button
-            type="button"
-            onClick={() => setStep('input')}
-            className="ml-1 shrink-0 rounded-full bg-gradient-to-b from-[#df3f38] to-[#c22c26] px-2.5 py-1 text-[11px] font-medium text-white transition hover:brightness-110"
-          >
-            去 ① 输入生成纸稿
-          </button>
+          <div className="ml-1 flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => startNewWork({ returnTarget: null })}
+              className="rounded-full bg-gradient-to-b from-[#df3f38] to-[#c22c26] px-2.5 py-1 text-[11px] font-medium text-white transition hover:brightness-110"
+            >
+              去 ① 输入生成纸稿
+            </button>
+            <button
+              type="button"
+              onClick={quickAddBlankPaper}
+              className="rounded-full border border-[#ffe0c0]/20 bg-white/10 px-2.5 py-1 text-[11px] text-[#ffebd0] transition hover:bg-white/16"
+            >
+              空白圆纸开剪
+            </button>
+          </div>
         )}
       </div>
       {onExit && (
@@ -599,9 +726,142 @@ export function WorkbenchStage({
           />
         </div>
 
-        <p className="pointer-events-none absolute bottom-1.5 left-1/2 z-20 hidden -translate-x-1/2 whitespace-nowrap rounded-full bg-[#18120f]/65 px-3 py-1 text-[11px] text-[#f0dfcb]/85 backdrop-blur-md sm:block">
-          滚轮缩放 · 左键使用当前工具 · 按住 Space 或中键/右键拖动平移 · Ctrl+Z 撤销 · 0 重置视角
-        </p>
+        {/* 底部中央：多张处理中剪纸托盘（可折叠，位于左右侧栏之间，不遮挡操作） */}
+        <div className="pointer-events-none absolute bottom-2 left-[168px] right-[248px] z-20 flex flex-col items-center gap-1 sm:left-[188px] sm:right-[278px] lg:left-[208px] lg:right-[318px]">
+          {dockExpanded ? (
+            <div className="pointer-events-auto flex w-full max-w-2xl flex-col gap-1.5 rounded-2xl border border-[#ffe0c0]/18 bg-[#18120f]/86 px-3 py-2 shadow-[0_14px_34px_rgba(0,0,0,0.5)] backdrop-blur-xl">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-2">
+                  <span className="font-medium text-[#ffebd0]">
+                    处理中的剪纸
+                  </span>
+                  <span className="rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] tabular-nums text-[#e6d2bc]">
+                    {projects.length} 张
+                  </span>
+                  <span className="hidden text-[10.5px] text-[#a3968a] md:inline">
+                    点击切换 · 各自保留独立撤销栈与折叠态
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={quickAddBlankPaper}
+                    title="直接在桌面新建一张空白圆形红纸"
+                    className="inline-flex items-center gap-1 rounded-md border border-[#ffe0c0]/15 bg-white/8 px-2 py-0.5 text-[10.5px] text-[#f2e9dc] hover:bg-white/15"
+                  >
+                    <FilePlus2 className="h-3 w-3 text-[#f5b95b]" />
+                    空白圆纸
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => startNewWork({ returnTarget: null })}
+                    title="前往 ① 输入创建一张新剪纸（保留已有作品）"
+                    className="inline-flex items-center gap-1 rounded-md bg-[#c8102e]/90 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-[#df3f38]"
+                  >
+                    <Plus className="h-3 w-3" />
+                    新建剪纸
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDockExpanded(false)}
+                    title="收起多图托盘"
+                    className="flex h-5 w-5 items-center justify-center rounded-md bg-white/8 text-[#d6c2ac] hover:bg-white/15"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-stretch gap-2 overflow-x-auto pb-0.5">
+                {projects.map((item) => {
+                  const layer = getPrimaryLayer(item)
+                  const isActive = item.meta.id === activeProjectId
+                  return (
+                    <div
+                      key={item.meta.id}
+                      onClick={() => selectProject(item.meta.id)}
+                      className={`group relative flex w-36 shrink-0 cursor-pointer items-center gap-2 rounded-xl border p-1.5 transition ${
+                        isActive
+                          ? 'border-[#f5b95b] bg-[#c8102e]/22 shadow-[0_0_16px_rgba(245,185,91,0.16)]'
+                          : 'border-[#ffe0c0]/12 bg-white/[0.04] hover:border-[#ffe0c0]/30 hover:bg-white/[0.09]'
+                      }`}
+                    >
+                      <div className="h-10 w-10 shrink-0 overflow-hidden rounded-md border border-black/15 bg-[#f5efe6]">
+                        {layer && (
+                          <WorkbenchThumb
+                            maskDataUrl={layer.maskDataUrl}
+                            paperColor={layer.paperColor}
+                            alt={item.meta.name}
+                            className="h-full w-full p-0.5"
+                          />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1 pr-3">
+                        <div className="truncate text-[11.5px] font-medium text-[#fff2e2]">
+                          {item.meta.name}
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-1 text-[10px] text-[#c9b7a3]/75">
+                          {isActive ? (
+                            <span className="text-[#ffe1a6]">编辑中</span>
+                          ) : (
+                            <span>点击切换</span>
+                          )}
+                          {item.fold.enabled && (
+                            <span className="rounded bg-[#c8102e]/30 px-1 text-[9px] text-[#ffd9d9]">
+                              折
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div
+                        className="absolute right-1 top-1 flex flex-col gap-0.5 opacity-0 transition group-hover:opacity-100"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => duplicateProject(item.meta.id)}
+                          title="复制一份"
+                          className="flex h-4 w-4 items-center justify-center rounded bg-black/55 text-[#f2e9dc] hover:bg-[#f5b95b] hover:text-[#1a120d]"
+                        >
+                          <Copy className="h-2.5 w-2.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeProject(item.meta.id)}
+                          title="关闭并移除"
+                          className="flex h-4 w-4 items-center justify-center rounded bg-black/55 text-[#f2b8b5] hover:bg-red-600 hover:text-white"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
+
+                {projects.length === 0 && (
+                  <div className="flex w-full items-center justify-center rounded-xl border border-dashed border-[#ffe0c0]/15 py-2.5 text-[11px] text-[#a3968a]">
+                    尚无处理中剪纸，可点击上方「空白圆纸」或「新建剪纸」开始创作
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-[#ffe0c0]/16 bg-[#18120f]/78 px-3 py-1 text-[11px] text-[#f0dfcb] shadow backdrop-blur-md">
+              <button
+                type="button"
+                onClick={() => setDockExpanded(true)}
+                className="inline-flex items-center gap-1 font-medium text-[#ffe1a6] hover:text-white"
+              >
+                <ChevronUp className="h-3.5 w-3.5" />
+                处理中剪纸（{projects.length} 张）
+              </button>
+              <span className="hidden text-[#ffe0c0]/25 xl:inline">|</span>
+              <span className="hidden text-[#f0dfcb]/75 xl:inline">
+                滚轮缩放 · 左键工具 · Space/右键平移 · Ctrl+Z 撤销 · 0 重置视角
+              </span>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* 参数与日志 */}

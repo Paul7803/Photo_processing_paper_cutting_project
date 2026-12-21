@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Footprints, ImagePlus, Plus, X } from 'lucide-react'
-import { useActiveLayer } from '../../store/useProject'
+import { jumpToCreateFromScratch } from '../../lib/downstreamNav'
+import { useWorkbenchProjects } from '../../store/useProject'
+import { WorkbenchPicker } from '../components/WorkbenchPicker'
 import { patternInputAdapter, readFileAsDataUrl } from '../input/PatternInputAdapter'
 import { useShowcaseStore } from '../store/useShowcaseStore'
 import { costumes, motions, type Actor, type Cut, type Motion, type PickTarget } from './layout'
@@ -114,7 +116,7 @@ function Editor({
   const exhibitions = useShowcaseStore((s) => s.exhibitions)
   const animations = useShowcaseStore((s) => s.animations)
   const toast = useShowcaseStore((s) => s.showToast)
-  const layer = useActiveLayer()
+  const workbenchProjects = useWorkbenchProjects()
   const slot = editor.kind === 'panel' ? editor.index : null
   const actor = editor.kind === 'actor' ? garden.actors.find((a) => a.id === editor.id) : undefined
   const [cut, choose] = useState<Cut | null>(
@@ -211,7 +213,7 @@ function Editor({
             )}
             <button className="flex gap-1 items-center" onClick={() => input.current?.click()}>
               <ImagePlus size={14} />
-              {slot === null ? '导入图片 / GIF' : '导入剪纸'}
+              {slot === null ? '从本地导入图片 / GIF' : '从本地导入剪纸'}
             </button>
             <input
               hidden
@@ -224,21 +226,43 @@ function Editor({
                 e.target.value = ''
               }}
             />
-            <button
-              disabled={!layer}
-              onClick={() =>
-                layer &&
-                select(
-                  patternInputAdapter
-                    .tintMaskAsPaperCut(layer.maskDataUrl)
-                    .then((url) => ({ name: layer.name, url })),
-                )
-              }
-            >
-              {layer ? '使用工作台图层' : '工作台暂无图层'}
-            </button>
+            <p className="text-[11px] leading-snug text-[#d8c4ae]/75">
+              支持从下方工作台多张剪纸中任选、上传本地素材，或从 0 开始新建剪纸。
+            </p>
           </div>
         </div>
+        <details open>
+          <summary>工作台处理中剪纸 · {workbenchProjects.length} 张</summary>
+          <WorkbenchPicker
+            variant="compact"
+            title={slot !== null ? '选取剪纸挂上围廊' : '选取剪纸作为小人形象'}
+            onPick={(proj, layer) =>
+              void select(
+                patternInputAdapter
+                  .tintMaskAsPaperCut(layer.maskDataUrl, layer.paperColor)
+                  .then((url) => ({
+                    name:
+                      proj.layers.length > 1 && layer.name
+                        ? `${proj.meta.name} · ${layer.name}`
+                        : proj.meta.name || layer.name || '工作台剪纸',
+                    url,
+                  })),
+              )
+            }
+            onCreateFromScratch={() =>
+              jumpToCreateFromScratch(
+                slot !== null
+                  ? { kind: 'outdoor-panel', panelIndex: slot, label: `院墙 · 第 ${slot + 1} 扇` }
+                  : {
+                      kind: 'outdoor-actor',
+                      actorId: actor?.id ?? null,
+                      label: actor ? '编辑剪纸小人' : '添加剪纸小人',
+                    },
+              )
+            }
+            scratchLabel="从 0 开始剪一张新纸稿"
+          />
+        </details>
         {slot === null && (
           <div className="garden-choices">
             {folk.map((item) => (

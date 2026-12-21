@@ -67,7 +67,7 @@
 .garden-editor section > * {
   flex-shrink: 0;
 }
-.garden-editor button {
+.garden-editor button:not(.wb-picker-btn) {
   background: #ffffff0d;
   border-radius: 7px;
   padding: 6px 9px;
@@ -86,7 +86,7 @@
   box-shadow: inset 0 1px #fff2;
 }
 .garden-actions button:hover,
-.garden-editor button:hover {
+.garden-editor button:not(.wb-picker-btn):hover {
   filter: brightness(1.2);
   box-shadow: inset 0 0 0 1px #e6bd8188;
 }
