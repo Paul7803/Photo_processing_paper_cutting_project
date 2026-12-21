@@ -9,7 +9,7 @@ import { Undo2, Download } from 'lucide-react'
 
 export type StudioMode = 'studio' | 'gallery'
 type Field = 'letter' | 'cut' | 'sun' | 'edge' | 'flower'
-type Glyph = Record<Field, number> & { seal: boolean; link: boolean; inlay: boolean }
+type Glyph = Record<Field, number> & { zhuan?: boolean; seal: boolean; link: boolean; inlay: boolean }
 type Renderer = {
   draw(g: Glyph): { before: number; after: number }
   bridge(width: number, color: string): { before: number; after: number }
@@ -133,7 +133,11 @@ export function DesignStudio({ mode, tabs, onUse, disabled, onEdit, submitLabel 
   const sealName = letter === 0 ? '弧顶篆意福' : '团寿纹'
   const active = sets[letter].findIndex(([, c, f, e, s]) =>
     inlay && !(hasSeal && seal) && c === cut && f === flower && e === edge && (s === undefined || s === sun))
-  const title = sets[letter][active]?.[0] ?? (hasSeal && seal ? sealName : options.letter[letter]) + ' · ' + options.flower[flower] + options.edge[edge]
+  const glyphName = hasSeal && seal ? sealName : options.letter[letter]
+  const decoration = options.flower[flower] + options.edge[edge]
+  const title = glyph.zhuan
+    ? `圆篆 · ${glyphName} · ${decoration}`
+    : sets[letter][active]?.[0] ?? `${glyphName} · ${decoration}`
   const choices = (field: Field, label: string) => (
     <fieldset>
       <legend className="mb-1.5 text-xs text-[#d6c2ac]">{label}</legend>
@@ -145,7 +149,7 @@ export function DesignStudio({ mode, tabs, onUse, disabled, onEdit, submitLabel 
       </div>
     </fieldset>
   )
-  const toggle = (field: 'seal' | 'link' | 'inlay', label: string) =>
+  const toggle = (field: 'link' | 'inlay', label: string) =>
     <label className="flex items-center gap-2 text-xs text-[#e7d8c9]">
       <input type="checkbox" checked={glyph[field]} className="accent-[#c8102e]"
         onChange={e => update({ [field]: e.target.checked })}/>{label}
@@ -175,8 +179,18 @@ export function DesignStudio({ mode, tabs, onUse, disabled, onEdit, submitLabel 
     <Panel title="吉字参数" className="self-start">
       <div className="space-y-4">
         {choices('letter', '选字')}
-        {hasSeal && toggle('seal', sealName)}
-        {!(hasSeal && seal) && toggle('inlay', ['梅花作点，田中生叶','双心入囍','长撇挂桃','心形喜窗','日字开窗'][letter])}
+        <fieldset>
+          <legend className="mb-1.5 text-xs text-[#d6c2ac]">字形</legend>
+          <div className="flex gap-1">
+            <button className={chip} aria-pressed={!glyph.zhuan && !(hasSeal && seal)}
+              onClick={() => update({ zhuan: false, seal: false })}>原版</button>
+            <button className={chip} aria-pressed={!!glyph.zhuan}
+              onClick={() => update({ zhuan: true, seal: false })}>圆篆</button>
+            {hasSeal && <button className={chip} aria-pressed={!glyph.zhuan && seal}
+              onClick={() => update({ zhuan: false, seal: true })}>{sealName}</button>}
+          </div>
+        </fieldset>
+        {(!glyph.zhuan || letter === 4) && !(hasSeal && seal) && toggle('inlay', ['梅花作点，田中生叶','双心入囍','长撇挂桃','心形喜窗','日字开窗'][letter])}
         {letter === 4 && inlay && choices('sun', '日字窗心')}
         {choices('cut', '笔画内刻')}
         {choices('flower', '围花')}
